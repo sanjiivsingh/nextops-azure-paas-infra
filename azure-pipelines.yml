@@ -46,6 +46,7 @@ stages:
         - task: TerraformTask@5
           displayName: Terraform Init
           inputs:
+            workingDirectory: '$(terraformWorkingDirectory)'
             provider: 'azurerm'
             command: 'init'
             backendServiceArm: '$(serviceConnection)'
@@ -57,6 +58,7 @@ stages:
         - task: TerraformTask@5
           displayName: Terraform Plan
           inputs:
+            workingDirectory: '$(terraformWorkingDirectory)'
             provider: 'azurerm'
             command: 'plan'
             commandOptions: '-out=tfplan'
@@ -88,6 +90,7 @@ stages:
         - task: TerraformTask@5
           displayName: Terraform Init
           inputs:
+            workingDirectory: '$(terraformWorkingDirectory)'
             provider: 'azurerm'
             command: 'init'
             backendServiceArm: '$(serviceConnection)'
@@ -99,6 +102,7 @@ stages:
         - task: TerraformTask@5
           displayName: Terraform apply
           inputs:
+            workingDirectory: '$(terraformWorkingDirectory)'
             provider: 'azurerm'
             command: 'apply'
             commandOptions: '-auto-approve'
