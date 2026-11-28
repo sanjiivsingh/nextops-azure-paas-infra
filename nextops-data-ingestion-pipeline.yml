@@ -51,8 +51,8 @@ pr: none
 
 resources:
   pipelines:
-    - pipeline: infra-nextops
-      source: nextops-infra-pipeline.yml
+    - pipeline: nextops-infra-pipeline.yml
+      source: infra-nextops
       trigger:
         branches:
           include:
