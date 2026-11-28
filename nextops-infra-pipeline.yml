@@ -125,8 +125,9 @@ stages:
             commandOptions: '-auto-approve'
             environmentServiceNameAzureRM: '$(serviceConnection)'
 
+
         - task: Bash@3
-          displayName: Export Terraform Outputs
+          displayName: Export Terraform Deployment Outputs
           inputs:
             targetType: inline
             workingDirectory: '$(terraformWorkingDirectory)'
@@ -137,39 +138,72 @@ stages:
 
               mkdir -p "$OUTPUT_DIR"
 
+              command -v jq >/dev/null || {
+                echo "ERROR: jq is not installed."
+                exit 1
+              }
+
               echo "Extracting Terraform outputs..."
 
               terraform output -json > /tmp/terraform-outputs.json
 
+              # Extract VM1 public IP
               VM1_IP=$(jq -er \
                 '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
                 /tmp/terraform-outputs.json)
 
-              if [[ -z "$VM1_IP" || "$VM1_IP" == "null" ]]; then
-                echo "ERROR: VM1 public IP not found."
-                exit 1
-              fi
+              # Extract VM2 public IP
+              VM2_IP=$(jq -er \
+                '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
+                /tmp/terraform-outputs.json)
 
-              # Publish only required connection information.
-              # Do not publish the entire Terraform output JSON.
+              # Extract PostgreSQL FQDN
+              DB_HOST=$(jq -er \
+                '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
+                /tmp/terraform-outputs.json)
 
+              # Extract Backend Web App URL
+              BACKEND_URL=$(jq -er \
+                '.webapp.value.backend_webapp_url.webapp_local_hostname' \
+                /tmp/terraform-outputs.json)
+
+              # Validate extracted values
+              for VALUE in "$VM1_IP" "$VM2_IP" "$DB_HOST" "$BACKEND_URL"; do
+                if [[ -z "$VALUE" || "$VALUE" == "null" ]]; then
+                  echo "ERROR: One or more Terraform outputs are missing."
+                  exit 1
+                fi
+              done
+
+              # Create deployment artifact
               jq -n \
-                --arg ip "$VM1_IP" \
                 --arg environment '${{ parameters.environment }}' \
+                --arg vm1 "$VM1_IP" \
+                --arg vm2 "$VM2_IP" \
+                --arg db "$DB_HOST" \
+                --arg backend "$BACKEND_URL" \
                 '{
-                  vm1_public_ip: $ip,
-                  environment: $environment
-                }' > "$OUTPUT_DIR/vm-details.json"
+                  environment: $environment,
+                  vm1_public_ip: $vm1,
+                  vm2_public_ip: $vm2,
+                  psql_endpoint: $db,
+                  backend_webapp_url: $backend
+                }' > "$OUTPUT_DIR/deployment-details.json"
 
               rm -f /tmp/terraform-outputs.json
 
-              echo "VM1 public IP extracted successfully."
-              echo "Environment: ${{ parameters.environment }}"
+              echo "Terraform outputs extracted successfully."
+              echo "Deployment environment: ${{ parameters.environment }}"
+              echo "VM1 IP: $VM1_IP"
+              echo "VM2 IP: $VM2_IP"
+              echo "Database endpoint: $DB_HOST"
+              echo "Backend URL: $BACKEND_URL"
 
         - task: PublishPipelineArtifact@1
-          displayName: Publish Terraform Outputs
+          displayName: Publish Terraform Deployment Outputs
           inputs:
             targetPath: '$(Build.ArtifactStagingDirectory)/terraform-outputs'
             artifact: 'terraform-outputs'
             publishLocation: 'pipeline'
+
 
