@@ -113,41 +113,62 @@ stages:
           # STEP 3 - EXTRACT VM2 PUBLIC IP
           # ==================================================
 
-          - task: Bash@3
 
+          # ==================================================
+          # STEP 3 - EXTRACT VM2 PUBLIC IP
+          # ==================================================
+
+          - task: Bash@3
             displayName: Extract VM2 Public IP
 
             inputs:
-
               targetType: inline
-
               script: |
 
                 set -Eeuo pipefail
 
-                OUTPUT_FILE="$(Pipeline.Workspace)/infra/terraform-outputs/terraform-outputs.json"
+                echo "Searching for Terraform outputs artifact..."
 
-                if [[ ! -f "$OUTPUT_FILE" ]]; then
-                  echo "ERROR: Terraform outputs file not found."
+                echo "Pipeline workspace contents:"
+
+                find "$(Pipeline.Workspace)" -maxdepth 5 -type f -print
+
+                # Discover the JSON file regardless of artifact folder layout.
+
+                OUTPUT_FILE=$(find "$(Pipeline.Workspace)" \
+                  -type f \
+                  -name "terraform-outputs.json" \
+                  -print -quit)
+
+                if [[ -z "$OUTPUT_FILE" ]]; then
+                  echo "ERROR: terraform-outputs.json not found."
+                  echo "Check the downloaded terraform-outputs artifact."
                   exit 1
                 fi
+
+                echo "Found Terraform outputs: $OUTPUT_FILE"
+
+                echo "Extracting VM2 public IP..."
 
                 VM2_IP=$(jq -er \
                   '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
                   "$OUTPUT_FILE")
 
                 if [[ -z "$VM2_IP" || "$VM2_IP" == "null" ]]; then
-                  echo "ERROR: VM2 public IP not found."
+                  echo "ERROR: VM2 public IP is missing."
                   exit 1
                 fi
+
+                # Validate IP address.
 
                 python3 -c \
                   'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' \
                   "$VM2_IP"
 
-                echo "VM2 Public IP: $VM2_IP"
+                echo "VM2 Public IP successfully extracted: $VM2_IP"
 
                 echo "##vso[task.setvariable variable=VM2_PUBLIC_IP]$VM2_IP"
+
 
 
           # ==================================================
