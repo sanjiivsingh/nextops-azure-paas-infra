@@ -257,111 +257,75 @@ stages:
           # STEP 6: Transfer Ingestion Script to VM1
           # --------------------------------------------------
 
+
           - task: Bash@3
-
             displayName: Transfer Database Script to VM1 Using SCP
-
             inputs:
-
               targetType: inline
-
               script: |
-
                 set -Eeuo pipefail
-
                 umask 077
 
                 SCRIPT_PATH="$(Build.SourcesDirectory)/nextops-db-init.sh"
 
                 if [[ ! -f "$SCRIPT_PATH" ]]; then
-
                   echo "ERROR: nextops-db-init.sh not found."
-
                   exit 1
-
                 fi
 
-                echo "Preparing database environment file..."
-
                 TEMP_DIR=$(mktemp -d)
-
                 trap 'rm -rf "$TEMP_DIR"; unset SSHPASS' EXIT
 
                 ENV_FILE="$TEMP_DIR/nextops-db.env"
 
-                # Safely export database credentials.
-
+                # Prepare database configuration.
                 {
-
                   printf 'export DB_USER=%q\n' "$DB_USER"
-
                   printf 'export DB_PASSWORD=%q\n' "$DB_PASSWORD"
-
                   printf 'export DB_NAME=%q\n' "$DB_NAME"
-
                   printf 'export DB_HOST=%q\n' "$DB_HOST"
-
                   printf 'export DB_PORT=%q\n' "$DB_PORT"
-
                 } > "$ENV_FILE"
 
                 chmod 600 "$ENV_FILE"
 
-                # SSH connection configuration.
-
+                # Configure SSH password authentication.
                 export SSHPASS="$VM_PASSWORD"
 
                 SSH_OPTIONS=(
-
                   -o StrictHostKeyChecking=accept-new
-
                   -o ConnectTimeout=30
-
                 )
 
                 echo "Connecting to VM1..."
 
-                sshpass -e ssh "${SSH_OPTIONS[@]}" \
-
-                  "$VM_USERNAME@$VM1_PUBLIC_IP" \
-
+                sshpass -e ssh "${SSH_OPTIONS[@]}" "$VM_USERNAME@$VM1_PUBLIC_IP" \
                   "mkdir -p /tmp/nextops-ingestion && chmod 700 /tmp/nextops-ingestion"
 
                 echo "Transferring ingestion script..."
 
                 sshpass -e scp "${SSH_OPTIONS[@]}" \
-
                   "$SCRIPT_PATH" \
-
                   "$VM_USERNAME@$VM1_PUBLIC_IP:/tmp/nextops-ingestion/nextops-db-init.sh"
 
                 echo "Transferring database configuration..."
 
                 sshpass -e scp "${SSH_OPTIONS[@]}" \
-
                   "$ENV_FILE" \
-
                   "$VM_USERNAME@$VM1_PUBLIC_IP:/tmp/nextops-ingestion/nextops-db.env"
 
-                echo "File transfer completed successfully."
+                echo "Both files transferred successfully."
 
             env:
-
               VM1_PUBLIC_IP: $(VM1_PUBLIC_IP)
-
               VM_USERNAME: $(vm-username)
-
               VM_PASSWORD: $(vm-password)
-
               DB_USER: $(db-username)
-
               DB_PASSWORD: $(db-password)
-
               DB_NAME: $(dbName)
-
               DB_HOST: $(DB_HOST)
-
               DB_PORT: $(dbPort)
+
 
 
           # --------------------------------------------------
