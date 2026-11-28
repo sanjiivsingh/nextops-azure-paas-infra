@@ -1,0 +1,520 @@
+
+# ============================================================
+# NEXTOPS - BACKEND DEPLOYMENT PIPELINE
+# ============================================================
+#
+# Pipeline YAML:
+#   nextops-backend-pipeline.yml
+#
+# Infrastructure Pipeline:
+#   infra-nextops
+#
+# Agent:
+#   Mac Mini - Self Hosted (Default)
+#
+# Deployment:
+#   Azure App Service - Linux
+#
+# Runtime:
+#   Python 3.12
+#
+# Application:
+#   FastAPI + Uvicorn
+#
+# Database:
+#   Azure PostgreSQL Flexible Server
+#
+# ============================================================
+
+
+# ------------------------------------------------------------
+# 1. Pipeline Triggers
+# ------------------------------------------------------------
+
+trigger: none
+
+pr: none
+
+resources:
+  pipelines:
+    - pipeline: infra
+      source: infra-nextops
+      trigger:
+        branches:
+          include:
+            - main
+
+
+# ------------------------------------------------------------
+# 2. Variables
+# ------------------------------------------------------------
+
+variables:
+
+  - name: serviceConnection
+    value: 'NovemberSP'
+
+  - name: keyVaultName
+    value: 'onepskv'
+
+  - name: databaseName
+    value: 'nextops'
+
+  - name: databasePort
+    value: '5432'
+
+  - name: webAppRuntime
+    value: 'PYTHON|3.12'
+
+  - name: startupCommand
+    value: 'python -m uvicorn main:app --host 0.0.0.0 --port 8000'
+
+
+# ------------------------------------------------------------
+# 3. Self Hosted Agent - Mac Mini
+# ------------------------------------------------------------
+
+pool: Default
+
+
+# ============================================================
+# STAGE 1 - BACKEND DEPLOYMENT
+# ============================================================
+
+stages:
+
+  - stage: BackendDeployment
+
+    displayName: NextOps Backend Deployment
+
+    jobs:
+
+      - job: DeployBackend
+
+        displayName: Deploy FastAPI Backend to Azure Web App
+
+        steps:
+
+
+          # --------------------------------------------------
+          # STEP 1: Checkout Repository
+          # --------------------------------------------------
+
+          - checkout: self
+
+            displayName: Checkout NextOps Repository
+
+
+          # --------------------------------------------------
+          # STEP 2: Download Infrastructure Outputs
+          # --------------------------------------------------
+
+          - download: infra
+
+            artifact: terraform-outputs
+
+            displayName: Download Terraform Deployment Outputs
+
+
+          # --------------------------------------------------
+          # STEP 3: Extract Backend and Database Details
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Extract Backend Deployment Details
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                OUTPUT_FILE="$(Pipeline.Workspace)/infra/terraform-outputs/deployment-details.json"
+
+                if [[ ! -f "$OUTPUT_FILE" ]]; then
+
+                  echo "ERROR: Terraform deployment artifact not found."
+
+                  exit 1
+
+                fi
+
+                echo "Reading Terraform deployment outputs..."
+
+                BACKEND_URL=$(jq -er '.backend_webapp_url' "$OUTPUT_FILE")
+
+                DB_HOST=$(jq -er '.psql_endpoint' "$OUTPUT_FILE")
+
+                ENVIRONMENT=$(jq -er '.environment' "$OUTPUT_FILE")
+
+                if [[ -z "$BACKEND_URL" || -z "$DB_HOST" ]]; then
+
+                  echo "ERROR: Backend URL or PostgreSQL endpoint missing."
+
+                  exit 1
+
+                fi
+
+                # Extract App Service name from its hostname.
+
+                HOSTNAME="${BACKEND_URL#https://}"
+
+                HOSTNAME="${HOSTNAME%%/*}"
+
+                APP_NAME="${HOSTNAME%%.*}"
+
+                echo "Environment: $ENVIRONMENT"
+
+                echo "Backend App: $APP_NAME"
+
+                echo "PostgreSQL endpoint retrieved successfully."
+
+                echo "##vso[task.setvariable variable=BACKEND_URL]$BACKEND_URL"
+
+                echo "##vso[task.setvariable variable=DB_HOST]$DB_HOST"
+
+                echo "##vso[task.setvariable variable=APP_NAME]$APP_NAME"
+
+                echo "##vso[task.setvariable variable=DEPLOYMENT_ENV]$ENVIRONMENT"
+
+
+          # --------------------------------------------------
+          # STEP 4: Retrieve Database Credentials
+          # --------------------------------------------------
+
+          - task: AzureKeyVault@2
+
+            displayName: Retrieve PostgreSQL Credentials from Key Vault
+
+            inputs:
+
+              azureSubscription: '$(serviceConnection)'
+
+              KeyVaultName: '$(keyVaultName)'
+
+              SecretsFilter: 'db-username,db-password'
+
+              RunAsPreJob: false
+
+
+          # --------------------------------------------------
+          # STEP 5: Verify Backend ZIP Package
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Validate Backend Deployment Package
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                PACKAGE="$(Build.SourcesDirectory)/nextops-backend.zip"
+
+                if [[ ! -f "$PACKAGE" ]]; then
+
+                  echo "ERROR: nextops-backend.zip not found."
+
+                  exit 1
+
+                fi
+
+                echo "Backend deployment package found."
+
+                ls -lh "$PACKAGE"
+
+                echo "Checking ZIP archive..."
+
+                unzip -t "$PACKAGE"
+
+                echo "Backend ZIP validation successful."
+
+
+          # --------------------------------------------------
+          # STEP 6: Configure App Service and DATABASE_URL
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: Configure Backend App Service and Database Connection
+
+            inputs:
+
+              azureSubscription: '$(serviceConnection)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                set -Eeuo pipefail
+
+                echo "Configuring Azure App Service..."
+
+                # Derive resource group dynamically from App Service hostname.
+
+                HOSTNAME="${BACKEND_URL#https://}"
+
+                HOSTNAME="${HOSTNAME%%/*}"
+
+                RESOURCE_GROUP=$(az webapp list \
+                  --query "[?defaultHostName=='${HOSTNAME}'].resourceGroup | [0]" \
+                  --output tsv)
+
+                if [[ -z "$RESOURCE_GROUP" || "$RESOURCE_GROUP" == "None" ]]; then
+
+                  echo "ERROR: App Service resource group not found."
+
+                  exit 1
+
+                fi
+
+                echo "App Service: $APP_NAME"
+
+                echo "Resource Group: $RESOURCE_GROUP"
+
+                # Construct URL safely.
+                # Special characters in username/password are URL encoded.
+
+                DATABASE_URL=$(python3 - <<'PY'
+                import os
+                from urllib.parse import quote
+
+                username = quote(os.environ["DB_USERNAME"], safe="")
+                password = quote(os.environ["DB_PASSWORD"], safe="")
+                host = os.environ["DB_HOST"]
+                database = os.environ["DB_NAME"]
+                port = os.environ["DB_PORT"]
+
+                print(
+                    f"postgresql://{username}:{password}"
+                    f"@{host}:{port}/{database}?sslmode=require"
+                )
+                PY
+                )
+
+                if [[ -z "$DATABASE_URL" ]]; then
+
+                  echo "ERROR: DATABASE_URL generation failed."
+
+                  exit 1
+
+                fi
+
+                echo "Updating App Service application settings..."
+
+                az webapp config appsettings set \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --name "$APP_NAME" \
+                  --settings \
+                    "DATABASE_URL=$DATABASE_URL" \
+                    "SCM_DO_BUILD_DURING_DEPLOYMENT=true" \
+                    "ENABLE_ORYX_BUILD=true" \
+                    "WEBSITES_PORT=8000" \
+                  --output none
+
+                echo "Configuring Python 3.12 runtime..."
+
+                az webapp config set \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --name "$APP_NAME" \
+                  --linux-fx-version "PYTHON|3.12" \
+                  --startup-file "$STARTUP_COMMAND" \
+                  --output none
+
+                echo "App Service configuration completed."
+
+            env:
+
+              BACKEND_URL: $(BACKEND_URL)
+
+              DB_HOST: $(DB_HOST)
+
+              DB_USERNAME: $(db-username)
+
+              DB_PASSWORD: $(db-password)
+
+              DB_NAME: $(databaseName)
+
+              DB_PORT: $(databasePort)
+
+              STARTUP_COMMAND: $(startupCommand)
+
+
+          # --------------------------------------------------
+          # STEP 7: Deploy FastAPI Application
+          # --------------------------------------------------
+
+          - task: AzureWebApp@1
+
+            displayName: Deploy NextOps Backend to Azure Web App
+
+            inputs:
+
+              azureSubscription: '$(serviceConnection)'
+
+              appType: 'webAppLinux'
+
+              appName: '$(APP_NAME)'
+
+              package: '$(Build.SourcesDirectory)/nextops-backend.zip'
+
+              deploymentMethod: 'zipDeploy'
+
+
+          # --------------------------------------------------
+          # STEP 8: Restart Azure Web App
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: Restart NextOps Backend Web App
+
+            inputs:
+
+              azureSubscription: '$(serviceConnection)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                set -Eeuo pipefail
+
+                HOSTNAME="${BACKEND_URL#https://}"
+
+                HOSTNAME="${HOSTNAME%%/*}"
+
+                RESOURCE_GROUP=$(az webapp list \
+                  --query "[?defaultHostName=='${HOSTNAME}'].resourceGroup | [0]" \
+                  --output tsv)
+
+                if [[ -z "$RESOURCE_GROUP" || "$RESOURCE_GROUP" == "None" ]]; then
+
+                  echo "ERROR: App Service resource group not found."
+
+                  exit 1
+
+                fi
+
+                echo "Restarting backend application..."
+
+                az webapp restart \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --name "$APP_NAME"
+
+                echo "Backend restart requested successfully."
+
+            env:
+
+              BACKEND_URL: $(BACKEND_URL)
+
+              APP_NAME: $(APP_NAME)
+
+
+          # --------------------------------------------------
+          # STEP 9: Backend Health Check
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Verify Backend Health Endpoint
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                HEALTH_URL="${BACKEND_URL%/}/health"
+
+                echo "Checking backend health..."
+
+                echo "Endpoint: $HEALTH_URL"
+
+                for ATTEMPT in {1..18}; do
+
+                  HTTP_CODE=$(curl \
+                    --silent \
+                    --output /tmp/nextops-health.json \
+                    --write-out "%{http_code}" \
+                    --connect-timeout 10 \
+                    "$HEALTH_URL" || true)
+
+                  if [[ "$HTTP_CODE" == "200" ]]; then
+
+                    echo "Backend health check successful!"
+
+                    cat /tmp/nextops-health.json
+
+                    rm -f /tmp/nextops-health.json
+
+                    exit 0
+
+                  fi
+
+                  echo "Attempt $ATTEMPT/18 - HTTP status: ${HTTP_CODE:-No response}"
+
+                  sleep 10
+
+                done
+
+                echo "ERROR: Backend health check failed."
+
+                rm -f /tmp/nextops-health.json
+
+                exit 1
+
+            env:
+
+              BACKEND_URL: $(BACKEND_URL)
+
+
+          # --------------------------------------------------
+          # STEP 10: Deployment Summary
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: NextOps Backend Deployment Summary
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                echo "================================================"
+
+                echo " NEXTOPS BACKEND DEPLOYMENT SUCCESSFUL"
+
+                echo "================================================"
+
+                echo "Environment : $(DEPLOYMENT_ENV)"
+
+                echo "App Service : $(APP_NAME)"
+
+                echo "Backend URL : $(BACKEND_URL)"
+
+                echo "Runtime     : Python 3.12"
+
+                echo "Framework   : FastAPI"
+
+                echo "Server      : Uvicorn"
+
+                echo "Database    : Azure PostgreSQL"
+
+                echo "Health URL  : $(BACKEND_URL)/health"
+
+                echo "================================================"
