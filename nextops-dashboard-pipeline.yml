@@ -1,0 +1,672 @@
+
+# ============================================================
+# NEXTOPS - FRONTEND DEPLOYMENT PIPELINE
+# ============================================================
+#
+# Pipeline:
+#   nextops-frontend-pipeline.yml
+#
+# Infrastructure Pipeline:
+#   infra-nextops
+#
+# Agent:
+#   Mac Mini - Self Hosted (Default)
+#
+# Frontend:
+#   React / Vite static build (dist)
+#
+# Deployment Target:
+#   Azure Linux VM2
+#
+# Web Server:
+#   Nginx
+#
+# Backend:
+#   Azure App Service - FastAPI
+#
+# ============================================================
+
+
+# ------------------------------------------------------------
+# 1. Pipeline Triggers
+# ------------------------------------------------------------
+
+trigger: none
+
+pr: none
+
+resources:
+  pipelines:
+    - pipeline: infra
+      source: infra-nextops
+      trigger:
+        branches:
+          include:
+            - main
+
+
+# ------------------------------------------------------------
+# 2. Variables
+# ------------------------------------------------------------
+
+variables:
+
+  - name: serviceConnection
+    value: 'NovemberSP'
+
+  - name: keyVaultName
+    value: 'onepskv'
+
+  - name: frontendZip
+    value: 'nextops-dashboard-build.zip'
+
+  - name: remoteDirectory
+    value: '/tmp/nextops-frontend'
+
+  - name: webRoot
+    value: '/var/www/nextops-dashboard'
+
+  - name: backendApiPath
+    value: '/api'
+
+
+# ------------------------------------------------------------
+# 3. Self Hosted Agent - Mac Mini
+# ------------------------------------------------------------
+
+pool: Default
+
+
+# ============================================================
+# STAGE 1 - FRONTEND DEPLOYMENT
+# ============================================================
+
+stages:
+
+  - stage: FrontendDeployment
+
+    displayName: NextOps Frontend Deployment
+
+    jobs:
+
+      - job: DeployFrontend
+
+        displayName: Deploy Dashboard to VM2 using Nginx
+
+        steps:
+
+
+          # --------------------------------------------------
+          # STEP 1: Checkout Repository
+          # --------------------------------------------------
+
+          - checkout: self
+
+            displayName: Checkout NextOps Repository
+
+
+          # --------------------------------------------------
+          # STEP 2: Download Infrastructure Artifact
+          # --------------------------------------------------
+
+          - download: infra
+
+            artifact: terraform-outputs
+
+            displayName: Download Terraform Deployment Outputs
+
+
+          # --------------------------------------------------
+          # STEP 3: Extract VM2 IP and Backend URL
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Extract Frontend Deployment Details
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                OUTPUT_FILE="$(Pipeline.Workspace)/infra/terraform-outputs/deployment-details.json"
+
+                if [[ ! -f "$OUTPUT_FILE" ]]; then
+
+                  echo "ERROR: Terraform deployment artifact not found."
+
+                  exit 1
+
+                fi
+
+                VM2_IP=$(jq -er '.vm2_public_ip' "$OUTPUT_FILE")
+
+                BACKEND_URL=$(jq -er '.backend_webapp_url' "$OUTPUT_FILE")
+
+                ENVIRONMENT=$(jq -er '.environment' "$OUTPUT_FILE")
+
+                if [[ -z "$VM2_IP" || -z "$BACKEND_URL" ]]; then
+
+                  echo "ERROR: VM2 IP or backend URL is missing."
+
+                  exit 1
+
+                fi
+
+                # Validate IPv4 format.
+
+                python3 -c \
+                  'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' \
+                  "$VM2_IP"
+
+                # Validate backend URL.
+
+                if [[ ! "$BACKEND_URL" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+
+                  echo "ERROR: Invalid backend URL."
+
+                  exit 1
+
+                fi
+
+                BACKEND_HOST="${BACKEND_URL#https://}"
+
+                echo "Environment: $ENVIRONMENT"
+
+                echo "VM2 IP retrieved successfully."
+
+                echo "Backend hostname: $BACKEND_HOST"
+
+                echo "##vso[task.setvariable variable=VM2_PUBLIC_IP]$VM2_IP"
+
+                echo "##vso[task.setvariable variable=BACKEND_URL]$BACKEND_URL"
+
+                echo "##vso[task.setvariable variable=BACKEND_HOST]$BACKEND_HOST"
+
+                echo "##vso[task.setvariable variable=DEPLOYMENT_ENV]$ENVIRONMENT"
+
+
+          # --------------------------------------------------
+          # STEP 4: Retrieve VM Credentials from Key Vault
+          # --------------------------------------------------
+
+          - task: AzureKeyVault@2
+
+            displayName: Retrieve VM2 Credentials from Key Vault
+
+            inputs:
+
+              azureSubscription: '$(serviceConnection)'
+
+              KeyVaultName: '$(keyVaultName)'
+
+              SecretsFilter: 'vm-username,vm-password'
+
+              RunAsPreJob: false
+
+
+          # --------------------------------------------------
+          # STEP 5: Validate Frontend ZIP
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Validate Frontend Build Package
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                PACKAGE="$(Build.SourcesDirectory)/$(frontendZip)"
+
+                if [[ ! -f "$PACKAGE" ]]; then
+
+                  echo "ERROR: Frontend ZIP not found."
+
+                  exit 1
+
+                fi
+
+                echo "Checking frontend package..."
+
+                unzip -t "$PACKAGE"
+
+                TEMP_DIR=$(mktemp -d)
+
+                trap 'rm -rf "$TEMP_DIR"' EXIT
+
+                unzip -q "$PACKAGE" -d "$TEMP_DIR"
+
+                if [[ ! -f "$TEMP_DIR/dist/index.html" ]]; then
+
+                  echo "ERROR: dist/index.html not found."
+
+                  echo "Expected ZIP structure:"
+
+                  echo "dist/index.html"
+
+                  exit 1
+
+                fi
+
+                echo "Frontend build validation successful."
+
+                ls -lh "$PACKAGE"
+
+
+          # --------------------------------------------------
+          # STEP 6: Install SSH Utilities on Mac
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Install SSH and SCP Utilities
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                if ! command -v brew >/dev/null 2>&1; then
+
+                  echo "ERROR: Homebrew not found."
+
+                  exit 1
+
+                fi
+
+                if ! command -v sshpass >/dev/null 2>&1; then
+
+                  brew install sshpass
+
+                fi
+
+                if ! command -v jq >/dev/null 2>&1; then
+
+                  brew install jq
+
+                fi
+
+                echo "SSH utilities ready."
+
+
+          # --------------------------------------------------
+          # STEP 7: Prepare Nginx Configuration and Script
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Prepare Nginx Configuration and Deployment Script
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                WORK_DIR="$(Agent.TempDirectory)/nextops-frontend"
+
+                mkdir -p "$WORK_DIR"
+
+                PACKAGE="$(Build.SourcesDirectory)/$(frontendZip)"
+
+                cp "$PACKAGE" "$WORK_DIR/frontend.zip"
+
+                # Generate Nginx site configuration.
+
+                cat > "$WORK_DIR/nextops-dashboard" <<EOF
+                server {
+                    listen 80 default_server;
+                    listen [::]:80 default_server;
+
+                    server_name _;
+
+                    root /var/www/nextops-dashboard;
+                    index index.html;
+
+                    location /api/ {
+                        proxy_pass ${BACKEND_URL}/;
+                        proxy_ssl_server_name on;
+
+                        proxy_set_header Host ${BACKEND_HOST};
+                        proxy_set_header X-Real-IP \$remote_addr;
+                        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+                        proxy_set_header X-Forwarded-Proto \$scheme;
+
+                        proxy_connect_timeout 60s;
+                        proxy_read_timeout 60s;
+                    }
+
+                    location / {
+                        try_files \$uri \$uri/ /index.html;
+                    }
+
+                    location ~* \.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?)$ {
+                        expires 7d;
+                        add_header Cache-Control "public, max-age=604800";
+                        try_files \$uri =404;
+                    }
+                }
+                EOF
+
+                # Create remote deployment script.
+
+                cat > "$WORK_DIR/deploy-frontend.sh" <<'REMOTE'
+
+                #!/usr/bin/env bash
+
+                set -Eeuo pipefail
+
+                WORK_DIR="/tmp/nextops-frontend"
+
+                PACKAGE="$WORK_DIR/frontend.zip"
+
+                CONFIG="$WORK_DIR/nextops-dashboard"
+
+                STAGING="$WORK_DIR/extracted"
+
+                WEB_ROOT="/var/www/nextops-dashboard"
+
+                echo "Checking deployment files..."
+
+                test -f "$PACKAGE"
+
+                test -f "$CONFIG"
+
+                echo "Installing Nginx and unzip..."
+
+                sudo -n apt-get update
+
+                sudo -n apt-get install -y nginx unzip
+
+                echo "Preparing frontend build..."
+
+                mkdir -p "$STAGING"
+
+                unzip -oq "$PACKAGE" -d "$STAGING"
+
+                if [[ ! -f "$STAGING/dist/index.html" ]]; then
+
+                  echo "ERROR: dist/index.html not found."
+
+                  exit 1
+
+                fi
+
+                echo "Creating web root..."
+
+                sudo -n mkdir -p "$WEB_ROOT"
+
+                sudo -n find "$WEB_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+                echo "Deploying static frontend files..."
+
+                sudo -n cp -a "$STAGING/dist/." "$WEB_ROOT/"
+
+                sudo -n chown -R www-data:www-data "$WEB_ROOT"
+
+                sudo -n find "$WEB_ROOT" -type d -exec chmod 755 {} \;
+
+                sudo -n find "$WEB_ROOT" -type f -exec chmod 644 {} \;
+
+                echo "Configuring Nginx..."
+
+                sudo -n cp "$CONFIG" /etc/nginx/sites-available/nextops-dashboard
+
+                sudo -n ln -sfn \
+                  /etc/nginx/sites-available/nextops-dashboard \
+                  /etc/nginx/sites-enabled/nextops-dashboard
+
+                # Disable the default Nginx site.
+
+                sudo -n rm -f /etc/nginx/sites-enabled/default
+
+                echo "Testing Nginx configuration..."
+
+                sudo -n nginx -t
+
+                echo "Enabling Nginx..."
+
+                sudo -n systemctl enable nginx
+
+                sudo -n systemctl restart nginx
+
+                sudo -n systemctl reload nginx
+
+                echo "Checking Nginx service..."
+
+                sudo -n systemctl is-active nginx
+
+                # Verify deployed index.html.
+
+                test -s "$WEB_ROOT/index.html"
+
+                # Clean temporary deployment files.
+
+                rm -rf "$WORK_DIR"
+
+                echo "Frontend deployment completed successfully."
+
+                REMOTE
+
+                chmod 700 "$WORK_DIR/deploy-frontend.sh"
+
+                echo "Nginx configuration generated."
+
+                echo "Remote deployment script generated."
+
+
+          # --------------------------------------------------
+          # STEP 8: Transfer Frontend Files to VM2
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Transfer Frontend Build to VM2
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                WORK_DIR="$(Agent.TempDirectory)/nextops-frontend"
+
+                export SSHPASS="$VM_PASSWORD"
+
+                SSH_OPTIONS=(
+
+                  -o StrictHostKeyChecking=accept-new
+
+                  -o ConnectTimeout=30
+
+                )
+
+                REMOTE="$VM_USERNAME@$VM2_PUBLIC_IP"
+
+                echo "Connecting to VM2..."
+
+                sshpass -e ssh "${SSH_OPTIONS[@]}" "$REMOTE" \
+                  "mkdir -p /tmp/nextops-frontend && chmod 700 /tmp/nextops-frontend"
+
+                echo "Transferring frontend ZIP..."
+
+                sshpass -e scp "${SSH_OPTIONS[@]}" \
+                  "$WORK_DIR/frontend.zip" \
+                  "$REMOTE:/tmp/nextops-frontend/frontend.zip"
+
+                echo "Transferring Nginx configuration..."
+
+                sshpass -e scp "${SSH_OPTIONS[@]}" \
+                  "$WORK_DIR/nextops-dashboard" \
+                  "$REMOTE:/tmp/nextops-frontend/nextops-dashboard"
+
+                echo "Transferring deployment script..."
+
+                sshpass -e scp "${SSH_OPTIONS[@]}" \
+                  "$WORK_DIR/deploy-frontend.sh" \
+                  "$REMOTE:/tmp/nextops-frontend/deploy-frontend.sh"
+
+                echo "Frontend files transferred successfully."
+
+            env:
+
+              VM2_PUBLIC_IP: $(VM2_PUBLIC_IP)
+
+              VM_USERNAME: $(vm-username)
+
+              VM_PASSWORD: $(vm-password)
+
+
+          # --------------------------------------------------
+          # STEP 9: Execute Frontend Deployment on VM2
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Install Nginx and Deploy Frontend on VM2
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                export SSHPASS="$VM_PASSWORD"
+
+                SSH_OPTIONS=(
+
+                  -o StrictHostKeyChecking=accept-new
+
+                  -o ConnectTimeout=30
+
+                )
+
+                REMOTE="$VM_USERNAME@$VM2_PUBLIC_IP"
+
+                echo "Executing frontend deployment on VM2..."
+
+                sshpass -e ssh "${SSH_OPTIONS[@]}" "$REMOTE" \
+                  "bash /tmp/nextops-frontend/deploy-frontend.sh"
+
+                echo "Frontend deployment completed on VM2."
+
+            env:
+
+              VM2_PUBLIC_IP: $(VM2_PUBLIC_IP)
+
+              VM_USERNAME: $(vm-username)
+
+              VM_PASSWORD: $(vm-password)
+
+
+          # --------------------------------------------------
+          # STEP 10: Verify Frontend HTTP Availability
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: Verify NextOps Dashboard
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                set -Eeuo pipefail
+
+                FRONTEND_URL="http://$VM2_PUBLIC_IP"
+
+                echo "Checking frontend availability..."
+
+                echo "Frontend URL: $FRONTEND_URL"
+
+                for ATTEMPT in {1..18}; do
+
+                  HTTP_CODE=$(curl \
+                    --silent \
+                    --output /tmp/nextops-frontend-check.html \
+                    --write-out "%{http_code}" \
+                    --connect-timeout 10 \
+                    "$FRONTEND_URL" || true)
+
+                  if [[ "$HTTP_CODE" == "200" ]] && \
+                     grep -qi '<html' /tmp/nextops-frontend-check.html; then
+
+                    echo "Frontend is responding successfully."
+
+                    rm -f /tmp/nextops-frontend-check.html
+
+                    exit 0
+
+                  fi
+
+                  echo "Attempt $ATTEMPT/18 - HTTP: ${HTTP_CODE:-No response}"
+
+                  sleep 10
+
+                done
+
+                echo "ERROR: Frontend health check failed."
+
+                rm -f /tmp/nextops-frontend-check.html
+
+                exit 1
+
+            env:
+
+              VM2_PUBLIC_IP: $(VM2_PUBLIC_IP)
+
+
+          # --------------------------------------------------
+          # STEP 11: Deployment Summary
+          # --------------------------------------------------
+
+          - task: Bash@3
+
+            displayName: NextOps Frontend Deployment Summary
+
+            inputs:
+
+              targetType: inline
+
+              script: |
+
+                echo "================================================"
+
+                echo " NEXTOPS FRONTEND DEPLOYMENT SUCCESSFUL"
+
+                echo "================================================"
+
+                echo "Environment : $(DEPLOYMENT_ENV)"
+
+                echo "VM2 IP      : $(VM2_PUBLIC_IP)"
+
+                echo "Web Server  : Nginx"
+
+                echo "Frontend    : React / Vite"
+
+                echo "Build       : dist"
+
+                echo "Backend API : $(BACKEND_URL)"
+
+                echo "Frontend URL: http://$(VM2_PUBLIC_IP)"
+
+                echo "================================================"
