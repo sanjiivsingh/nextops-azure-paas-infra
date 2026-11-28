@@ -1,0 +1,268 @@
+
+# ============================================================
+# NextOps - Automated Telemetry Data Ingestion Pipeline
+# ============================================================
+
+trigger: none
+pr: none
+
+# ------------------------------------------------------------
+# Trigger after successful infrastructure deployment
+# ------------------------------------------------------------
+
+resources:
+  pipelines:
+    - pipeline: infra
+      source: nextops-infra-pipeline.yml
+      trigger:
+        branches:
+          include:
+            - main
+
+# ------------------------------------------------------------
+# Scheduled ingestion: Every 5 minutes (UTC)
+# ------------------------------------------------------------
+
+schedules:
+  - cron: "*/5 * * * *"
+    displayName: NextOps Telemetry Ingestion Every 5 Minutes
+    branches:
+      include:
+        - main
+    always: true
+
+# ------------------------------------------------------------
+# Variables
+# ------------------------------------------------------------
+
+variables:
+  VM1_PUBLIC_IP: '20.207.195.76'
+
+  KEYVAULT_NAME: 'onepskv'
+
+  AZURE_SERVICE_CONNECTION: 'NovemberSP'
+
+  DB_HOST: 'nextops-dev-psql-db.postgres.database.azure.com'
+  DB_PORT: '5432'
+  DB_NAME: 'nextops'
+
+# ------------------------------------------------------------
+# Agent
+# ------------------------------------------------------------
+
+pool:
+  vmImage: ubuntu-latest
+
+# ------------------------------------------------------------
+# Stages
+# ------------------------------------------------------------
+
+stages:
+
+  - stage: DataIngestion
+    displayName: NextOps Data Ingestion
+
+    jobs:
+
+      - job: ExecuteIngestion
+        displayName: Execute Telemetry Ingestion on VM1
+
+        steps:
+
+          # -----------------------------------------------
+          # STEP 1: Checkout repository
+          # -----------------------------------------------
+
+          - checkout: self
+
+          # -----------------------------------------------
+          # STEP 2: Retrieve all four secrets from Key Vault
+          # -----------------------------------------------
+
+          - task: AzureKeyVault@2
+            displayName: Retrieve Credentials from Key Vault
+            inputs:
+              azureSubscription: 'NovemberSP'
+              KeyVaultName: '$(KEYVAULT_NAME)'
+              SecretsFilter: 'vm-username,vm-password,db-username,db-password'
+              RunAsPreJob: false
+
+          # -----------------------------------------------
+          # STEP 3: Install SSH utilities
+          # -----------------------------------------------
+
+          - task: Bash@3
+            displayName: Install SSH Utilities
+            inputs:
+              targetType: inline
+              script: |
+                set -Eeuo pipefail
+
+                sudo apt-get update
+
+                sudo apt-get install -y \
+                  openssh-client \
+                  sshpass
+
+                echo "SSH utilities installed successfully."
+
+          # -----------------------------------------------
+          # STEP 4: Transfer ingestion script to VM1
+          # -----------------------------------------------
+
+          - task: Bash@3
+            displayName: Transfer Script to VM1
+            inputs:
+              targetType: inline
+              script: |
+                set -Eeuo pipefail
+
+                SCRIPT_PATH="$(Build.SourcesDirectory)/nextops-db-init.sh"
+
+                if [[ ! -f "$SCRIPT_PATH" ]]; then
+                  echo "ERROR: nextops-db-init.sh not found."
+                  exit 1
+                fi
+
+                TEMP_DIR="$(mktemp -d)"
+                trap 'rm -rf "$TEMP_DIR"' EXIT
+
+                ENV_FILE="$TEMP_DIR/nextops-db.env"
+
+                {
+                  printf 'export DB_USER=%q\n' "$DB_USER"
+                  printf 'export DB_PASSWORD=%q\n' "$DB_PASSWORD"
+                  printf 'export DB_NAME=%q\n' "$DB_NAME"
+                  printf 'export DB_HOST=%q\n' "$DB_HOST"
+                  printf 'export DB_PORT=%q\n' "$DB_PORT"
+                } > "$ENV_FILE"
+
+                chmod 600 "$ENV_FILE"
+
+                export SSHPASS="$VM_PASSWORD"
+
+                SSH_OPTIONS=(
+                  -o StrictHostKeyChecking=accept-new
+                  -o ConnectTimeout=20
+                )
+
+                echo "Connecting to VM1..."
+
+                sshpass -e ssh "${SSH_OPTIONS[@]}" \
+                  "$VM_USERNAME@$VM1_PUBLIC_IP" \
+                  "mkdir -p /tmp/nextops-ingestion && chmod 700 /tmp/nextops-ingestion"
+
+                echo "Transferring ingestion script..."
+
+                sshpass -e scp "${SSH_OPTIONS[@]}" \
+                  "$SCRIPT_PATH" \
+                  "$VM_USERNAME@$VM1_PUBLIC_IP:/tmp/nextops-ingestion/nextops-db-init.sh"
+
+                echo "Transferring database environment file..."
+
+                sshpass -e scp "${SSH_OPTIONS[@]}" \
+                  "$ENV_FILE" \
+                  "$VM_USERNAME@$VM1_PUBLIC_IP:/tmp/nextops-ingestion/nextops-db.env"
+
+                echo "Transfer completed successfully."
+
+            env:
+              VM1_PUBLIC_IP: $(VM1_PUBLIC_IP)
+
+              VM_USERNAME: $(vm-username)
+              VM_PASSWORD: $(vm-password)
+
+              DB_USER: $(db-username)
+              DB_PASSWORD: $(db-password)
+
+              DB_NAME: $(DB_NAME)
+              DB_HOST: $(DB_HOST)
+              DB_PORT: $(DB_PORT)
+
+          # -----------------------------------------------
+          # STEP 5: Execute ingestion script remotely
+          # -----------------------------------------------
+
+          - task: Bash@3
+            displayName: Execute Data Ingestion on VM1
+            inputs:
+              targetType: inline
+              script: |
+                set -Eeuo pipefail
+
+                export SSHPASS="$VM_PASSWORD"
+
+                SSH_OPTIONS=(
+                  -o StrictHostKeyChecking=accept-new
+                  -o ConnectTimeout=20
+                )
+
+                echo "Connecting to VM1 for ingestion..."
+
+                sshpass -e ssh "${SSH_OPTIONS[@]}" \
+                  "$VM_USERNAME@$VM1_PUBLIC_IP" \
+                  'bash -s' <<'REMOTE'
+
+                set -Eeuo pipefail
+
+                WORK_DIR="/tmp/nextops-ingestion"
+
+                SCRIPT="$WORK_DIR/nextops-db-init.sh"
+                ENV_FILE="$WORK_DIR/nextops-db.env"
+
+                if [[ ! -f "$SCRIPT" || ! -f "$ENV_FILE" ]]; then
+                  echo "ERROR: Required ingestion files not found."
+                  exit 1
+                fi
+
+                chmod 700 "$WORK_DIR"
+                chmod 600 "$ENV_FILE"
+                chmod 700 "$SCRIPT"
+
+                # Clean up temporary files on exit.
+                trap 'rm -f "$ENV_FILE" "$SCRIPT"; rmdir "$WORK_DIR" 2>/dev/null || true' EXIT
+
+                # Load database credentials.
+                set -a
+                source "$ENV_FILE"
+                set +a
+
+                echo "Checking PostgreSQL client..."
+
+                if ! command -v psql >/dev/null 2>&1; then
+                  sudo apt-get update
+                  sudo apt-get install -y postgresql-client
+                fi
+
+                echo "Starting NextOps data ingestion..."
+
+                bash "$SCRIPT"
+
+                echo "Data ingestion completed successfully."
+
+                REMOTE
+
+            env:
+              VM1_PUBLIC_IP: $(VM1_PUBLIC_IP)
+              VM_USERNAME: $(vm-username)
+              VM_PASSWORD: $(vm-password)
+
+          # -----------------------------------------------
+          # STEP 6: Pipeline summary
+          # -----------------------------------------------
+
+          - task: Bash@3
+            displayName: Ingestion Pipeline Summary
+            inputs:
+              targetType: inline
+              script: |
+                echo "================================================"
+                echo " NEXTOPS DATA INGESTION SUCCESSFUL"
+                echo "================================================"
+                echo "Execution Host : VM1"
+                echo "VM IP          : $(VM1_PUBLIC_IP)"
+                echo "Database       : $(DB_NAME)"
+                echo "Database Host  : $(DB_HOST)"
+                echo "New Records    : 100"
+                echo "================================================"
+
