@@ -332,99 +332,89 @@ stages:
           # STEP 7: Execute Database Ingestion on VM1
           # --------------------------------------------------
 
+
           - task: Bash@3
-
             displayName: Execute PostgreSQL Data Ingestion on VM1
-
             inputs:
-
               targetType: inline
-
               script: |
-
                 set -Eeuo pipefail
+
+                # Validate required connection variables.
+                : "${VM1_PUBLIC_IP:?VM1 IP is missing}"
+                : "${VM_USERNAME:?VM username is missing}"
+                : "${VM_PASSWORD:?VM password is missing}"
 
                 export SSHPASS="$VM_PASSWORD"
 
                 SSH_OPTIONS=(
-
                   -o StrictHostKeyChecking=accept-new
-
                   -o ConnectTimeout=30
-
                 )
 
                 echo "Connecting to VM1..."
+                echo "VM IP: $VM1_PUBLIC_IP"
+                echo "Username: $VM_USERNAME"
 
+                # Execute remote ingestion script.
                 sshpass -e ssh "${SSH_OPTIONS[@]}" \
-
-                  "$VM_USERNAME@$VM1_PUBLIC_IP" \
-
+                  "${VM_USERNAME}@${VM1_PUBLIC_IP}" \
                   'bash -s' <<'REMOTE'
 
                 set -Eeuo pipefail
 
                 WORK_DIR="/tmp/nextops-ingestion"
-
                 SCRIPT="$WORK_DIR/nextops-db-init.sh"
-
                 ENV_FILE="$WORK_DIR/nextops-db.env"
 
-                if [[ ! -f "$SCRIPT" || ! -f "$ENV_FILE" ]]; then
-
-                  echo "ERROR: Ingestion files not found on VM1."
-
+                if [[ ! -f "$SCRIPT" ]]; then
+                  echo "ERROR: Ingestion script not found."
                   exit 1
-
                 fi
 
-                # Clean temporary files after execution.
+                if [[ ! -f "$ENV_FILE" ]]; then
+                  echo "ERROR: Database environment file not found."
+                  exit 1
+                fi
 
+                # Clean up temporary files after execution.
                 trap 'rm -f "$ENV_FILE" "$SCRIPT"; rmdir "$WORK_DIR" 2>/dev/null || true' EXIT
 
                 chmod 700 "$WORK_DIR"
-
                 chmod 600 "$ENV_FILE"
-
                 chmod 700 "$SCRIPT"
 
-                echo "Loading PostgreSQL configuration..."
+                echo "Loading database configuration..."
 
                 set -a
-
                 source "$ENV_FILE"
-
                 set +a
 
                 echo "Checking PostgreSQL client..."
 
                 if ! command -v psql >/dev/null 2>&1; then
-
                   echo "Installing PostgreSQL client..."
-
                   sudo apt-get update
-
                   sudo apt-get install -y postgresql-client
-
                 fi
 
                 echo "PostgreSQL client is ready."
 
-                echo "Starting telemetry data ingestion..."
+                echo "Starting NextOps telemetry ingestion..."
 
                 bash "$SCRIPT"
 
-                echo "100 telemetry records successfully inserted."
+                echo "Telemetry ingestion completed successfully."
 
                 REMOTE
 
+                echo "VM1 ingestion execution finished."
+
             env:
-
               VM1_PUBLIC_IP: $(VM1_PUBLIC_IP)
-
               VM_USERNAME: $(vm-username)
-
               VM_PASSWORD: $(vm-password)
+
 
 
           # --------------------------------------------------
