@@ -80,7 +80,6 @@ stages:
 
             inputs:
               notifyUsers: 'sanjeevsinghred@gmail.com'
-              approvers: 'Sanjeev'
               allowApproversToApproveTheirOwnRuns: true
               instructions: |
                 Terraform Plan has completed successfully.
