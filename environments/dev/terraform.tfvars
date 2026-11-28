@@ -45,8 +45,6 @@ subnet_config = {
     dedicated_subnet   = false
     subnet_num         = 01
     subnet_prefix      = 24
-    delegation_enabled = false
-    delegation_service = "Microsoft.Web/serverFarms"
   }
   "backend-subnet" = {
     name_suffix        = "be01"
@@ -95,6 +93,34 @@ virtual_machines_config = {
       }
     }
   }
+    "linux_vm_02" = {
+    vm_os             = "Linux"
+    vm_name_suffix    = "lin02"
+    vm_size           = "Standard_D2s_v5"
+    rg_key            = "rg1"
+    subnet_key        = "frontend-subnet"
+    public_ip_enabled = true
+    # Choose authentication method between "password" and "ssh_key" for a linux vm
+    authentication_method = "password"
+    nsg_rules = {
+      "ssh" = {
+        name                   = "SSH"
+        priority               = 300
+        direction              = "Inbound"
+        access                 = "Allow"
+        protocol               = "Tcp"
+        destination_port_range = "22"
+      }
+      "http" = {
+        name                   = "HTTP"
+        priority               = 310
+        direction              = "Inbound"
+        access                 = "Allow"
+        protocol               = "Tcp"
+        destination_port_range = "80"
+      }
+    }
+  }
 }
 
 key_vault_details = {
@@ -127,17 +153,17 @@ postgresql_flexible_server = {
   }
 }
 webapp_config = {
-  frontend-webapp = {
-    asp_name              = "asp-linux-webapp-frontend"
-    os_type               = "Linux"
-    sku_name              = "B1"
-    name                  = "nextops-dashboard"
-    public_network_access = true
-    rg_key                = "rg1"
-    app_type              = "node"
-    runtime_version       = "24-lts"
-    startup_command       = "pm2 serve /home/site/wwwroot --no-daemon --spa"
-  }
+  # frontend-webapp = {
+  #   asp_name              = "asp-linux-webapp-frontend"
+  #   os_type               = "Linux"
+  #   sku_name              = "B1"
+  #   name                  = "nextops-dashboard"
+  #   public_network_access = true
+  #   rg_key                = "rg1"
+  #   app_type              = "node"
+  #   runtime_version       = "24-lts"
+  #   startup_command       = "pm2 serve /home/site/wwwroot --no-daemon --spa"
+  # }
   backend_webapp = {
     asp_name              = "asp-linux-webapp-backend"
     os_type               = "linux"

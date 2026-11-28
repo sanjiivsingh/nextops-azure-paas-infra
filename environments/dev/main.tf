@@ -28,6 +28,7 @@ module "postgresql_flexible_server" {
   source                            = "../../modules/database for postgreSQL "
   for_each                          = local.postgresql_flexible_server_config
   postgresql_flexible_server_config = each.value
+  depends_on = [ module.private_dns_zone ]
 }
 
 module "webapp" {
