@@ -6,7 +6,7 @@ parameters:
   - name: confirmDelete
     displayName: "Confirm deletion of Azure Resource Groups"
     type: boolean
-    default: false
+    default: true
 
   - name: preserveTerraformBackend
     displayName: "Preserve Terraform backend (rgforstate)"
