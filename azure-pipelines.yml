@@ -64,20 +64,36 @@ stages:
             commandOptions: '-out=tfplan'
             environmentServiceNameAzureRM: '$(serviceConnection)'
 
+
   - stage: manualValidation
     displayName: Manual Approval Required for Infra Deployment
     dependsOn: terraformPlan
-    pool: server
+
     jobs:
       - job: manualValidation
-        displayName: Manual Approval Required for Infra Deployment
+        displayName: Awaiting Manual Approval
+        pool: server
+
         steps:
-        - task: ManualValidation@1
-          displayName: Manual Approval Required for Infra Deployment
-          inputs:
-            notifyUsers: 'sanjeevsinghred@gmai.com'
-            approvers: 'Sanjeev'
-            instructions: 'If Plan successful approve for deployment'
+          - task: ManualValidation@1
+            displayName: Approve Terraform Infrastructure Deployment
+
+            inputs:
+              notifyUsers: 'sanjeevsinghred@gmail.com'
+              approvers: 'Sanjeev'
+              allowApproversToApproveTheirOwnRuns: true
+              instructions: |
+                Terraform Plan has completed successfully.
+
+                Please review the Terraform Plan output.
+
+                If the plan is successful and all changes are expected,
+                approve this validation to proceed with Terraform Apply.
+
+                Reject if any unexpected changes are identified.
+
+              onTimeout: 'reject'
+
 
   - stage: terraformApply
     displayName: Terraform Apply
