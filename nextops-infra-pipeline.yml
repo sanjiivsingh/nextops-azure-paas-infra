@@ -122,29 +122,47 @@ stages:
             command: 'apply'
             commandOptions: '-auto-approve'
             environmentServiceNameAzureRM: '$(serviceConnection)'
+
         - task: Bash@3
           displayName: Export Terraform Outputs
           inputs:
             targetType: inline
-            workingDirectory: '$(Build.SourcesDirectory)/environments/dev'
+            workingDirectory: '$(terraformWorkingDirectory)'
             script: |
               set -Eeuo pipefail
 
-              mkdir -p "$(Build.ArtifactStagingDirectory)/terraform-outputs"
+              OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+
+              mkdir -p "$OUTPUT_DIR"
 
               echo "Extracting Terraform outputs..."
 
-              terraform output -json > "$(Build.ArtifactStagingDirectory)/terraform-outputs/terraform-outputs.json"
+              terraform output -json > /tmp/terraform-outputs.json
 
-              VM1_IP=$(jq -r '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
-                "$(Build.ArtifactStagingDirectory)/terraform-outputs/terraform-outputs.json")
+              VM1_IP=$(jq -er \
+                '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
+                /tmp/terraform-outputs.json)
 
               if [[ -z "$VM1_IP" || "$VM1_IP" == "null" ]]; then
-                echo "ERROR: VM1 public IP not found in Terraform outputs."
+                echo "ERROR: VM1 public IP not found."
                 exit 1
               fi
 
-              echo "VM1 public IP successfully extracted: $VM1_IP"
+              # Publish only required connection information.
+              # Do not publish the entire Terraform output JSON.
+
+              jq -n \
+                --arg ip "$VM1_IP" \
+                --arg environment '${{ parameters.environment }}' \
+                '{
+                  vm1_public_ip: $ip,
+                  environment: $environment
+                }' > "$OUTPUT_DIR/vm-details.json"
+
+              rm -f /tmp/terraform-outputs.json
+
+              echo "VM1 public IP extracted successfully."
+              echo "Environment: ${{ parameters.environment }}"
 
         - task: PublishPipelineArtifact@1
           displayName: Publish Terraform Outputs
@@ -152,4 +170,4 @@ stages:
             targetPath: '$(Build.ArtifactStagingDirectory)/terraform-outputs'
             artifact: 'terraform-outputs'
             publishLocation: 'pipeline'
-          
+
