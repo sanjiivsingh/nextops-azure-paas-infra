@@ -1,0 +1,106 @@
+trigger: none
+
+pool: Default
+
+parameters:
+  - name: environment
+    displayName: Select Environment
+    type: string
+    default: dev
+    values: 
+      - dev
+      - prod
+
+
+variables:
+  - name: serviceConnection
+    value: 'NovemberSP'
+
+  - name: stateResourceGroup
+    value: 'rgforstate'
+
+  - name: stateStorageAccount
+    value: 'astorageforstate'
+
+  - name: stateContainer
+    value: 'acontainerforstate'
+
+  - name: terraformWorkingDirectory
+    value: '$(System.DefaultWorkingDirectory)'
+
+  - name: terraformStateKey
+    value: 'infra-nextops-${{ parameters.environment }}.tfstate'
+
+  - name: tfvarsFile
+    value: 'environments/${{ parameters.environment }}/terraform.tfvars'
+
+
+stages:
+  - stage: terraformPlan
+    displayName: Terraform Plan
+    jobs:
+      - job: terraformPlan
+        displayName: Terraform Plan Job
+        steps:
+
+        - task: TerraformTask@5
+          displayName: Terraform Init
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            backendServiceArm: '$(serviceConnection)'
+            backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+            backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+            backendAzureRmContainerName: '$(stateContainer)'
+            backendAzureRmKey: '${{ parameters.environment }}.nextops.terraform.tfstate'
+        
+        - task: TerraformTask@5
+          displayName: Terraform Plan
+          inputs:
+            provider: 'azurerm'
+            command: 'plan'
+            commandOptions: '-out=tfplan'
+            environmentServiceNameAzureRM: '$(serviceConnection)'
+
+  - stage: manualValidation
+    displayName: Manual Approval Required for Infra Deployment
+    dependsOn: terraformPlan
+    pool: server
+    jobs:
+      - job: manualValidation
+        displayName: Manual Approval Required for Infra Deployment
+        steps:
+        - task: ManualValidation@1
+          displayName: Manual Approval Required for Infra Deployment
+          inputs:
+            notifyUsers: 'sanjeevsinghred@gmai.com'
+            approvers: 'Sanjeev'
+            instructions: 'If Plan successful approve for deployment'
+
+  - stage: terraformApply
+    displayName: Terraform Apply
+    dependsOn: manualValidation
+    jobs:
+      - job: terraformApply
+        displayName: Terraform Apply Job
+        steps:
+
+        - task: TerraformTask@5
+          displayName: Terraform Init
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            backendServiceArm: '$(serviceConnection)'
+            backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+            backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+            backendAzureRmContainerName: '$(stateContainer)'
+            backendAzureRmKey: '${{ parameters.environment }}.nextops.terraform.tfstate'
+        
+        - task: TerraformTask@5
+          displayName: Terraform apply
+          inputs:
+            provider: 'azurerm'
+            command: 'apply'
+            commandOptions: '-auto-approve'
+            environmentServiceNameAzureRM: '$(serviceConnection)'
+          
