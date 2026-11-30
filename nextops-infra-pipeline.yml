@@ -126,84 +126,79 @@ stages:
             environmentServiceNameAzureRM: '$(serviceConnection)'
 
 
-        # - task: Bash@3
-        #   displayName: Export Terraform Deployment Outputs
-        #   inputs:
-        #     targetType: inline
-        #     workingDirectory: '$(terraformWorkingDirectory)'
-        #     script: |
-        #       set -Eeuo pipefail
-
-        #       OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
-
-        #       mkdir -p "$OUTPUT_DIR"
-
-        #       command -v jq >/dev/null || {
-        #         echo "ERROR: jq is not installed."
-        #         exit 1
-        #       }
-
-        #       echo "Extracting Terraform outputs..."
-
-        #       terraform output -json > /tmp/terraform-outputs.json
-
-        #       # Extract VM1 public IP
-        #       VM1_IP=$(jq -er \
-        #         '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
-        #         /tmp/terraform-outputs.json)
-
-        #       # Extract VM2 public IP
-        #       VM2_IP=$(jq -er \
-        #         '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
-        #         /tmp/terraform-outputs.json)
-
-        #       # Extract PostgreSQL FQDN
-        #       DB_HOST=$(jq -er \
-        #         '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
-        #         /tmp/terraform-outputs.json)
-
-        #       # Extract Backend Web App URL
-        #       BACKEND_URL=$(jq -er \
-        #         '.webapp.value.backend_webapp_url.webapp_local_hostname' \
-        #         /tmp/terraform-outputs.json)
-
-        #       # Validate extracted values
-        #       for VALUE in "$VM1_IP" "$VM2_IP" "$DB_HOST" "$BACKEND_URL"; do
-        #         if [[ -z "$VALUE" || "$VALUE" == "null" ]]; then
-        #           echo "ERROR: One or more Terraform outputs are missing."
-        #           exit 1
-        #         fi
-        #       done
-
-        #       # Create deployment artifact
-        #       jq -n \
-        #         --arg environment '${{ parameters.environment }}' \
-        #         --arg vm1 "$VM1_IP" \
-        #         --arg vm2 "$VM2_IP" \
-        #         --arg db "$DB_HOST" \
-        #         --arg backend "$BACKEND_URL" \
-        #         '{
-        #           environment: $environment,
-        #           vm1_public_ip: $vm1,
-        #           vm2_public_ip: $vm2,
-        #           psql_endpoint: $db,
-        #           backend_webapp_url: $backend
-        #         }' > "$OUTPUT_DIR/deployment-details.json"
-
-        #       rm -f /tmp/terraform-outputs.json
-
-        #       echo "Terraform outputs extracted successfully."
-        #       echo "Deployment environment: ${{ parameters.environment }}"
-        #       echo "VM1 IP: $VM1_IP"
-        #       echo "VM2 IP: $VM2_IP"
-        #       echo "Database endpoint: $DB_HOST"
-        #       echo "Backend URL: $BACKEND_URL"
-        - task: TerraformTask@5
+        - task: Bash@3
+          displayName: Export Terraform Deployment Outputs
           inputs:
-            provider: 'azurerm'
-            command: 'output'
-            commandOptions: 'terraform output -json > $(Build.ArtifactStagingDirectory)/terraform-outputs/terraform-outputs.json'
-            environmentServiceNameAzureRM: 'NovemberSP'
+            targetType: inline
+            workingDirectory: '$(terraformWorkingDirectory)'
+            script: |
+              set -Eeuo pipefail
+
+              OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+
+              mkdir -p "$OUTPUT_DIR"
+
+              command -v jq >/dev/null || {
+                echo "ERROR: jq is not installed."
+                exit 1
+              }
+
+              echo "Extracting Terraform outputs..."
+
+              terraform output -json > /tmp/terraform-outputs.json
+
+              # Extract VM1 public IP
+              VM1_IP=$(jq -er \
+                '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
+                /tmp/terraform-outputs.json)
+
+              # Extract VM2 public IP
+              VM2_IP=$(jq -er \
+                '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
+                /tmp/terraform-outputs.json)
+
+              # Extract PostgreSQL FQDN
+              DB_HOST=$(jq -er \
+                '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
+                /tmp/terraform-outputs.json)
+
+              # Extract Backend Web App URL
+              BACKEND_URL=$(jq -er \
+                '.webapp.value.backend_webapp_url.webapp_local_hostname' \
+                /tmp/terraform-outputs.json)
+
+              # Validate extracted values
+              for VALUE in "$VM1_IP" "$VM2_IP" "$DB_HOST" "$BACKEND_URL"; do
+                if [[ -z "$VALUE" || "$VALUE" == "null" ]]; then
+                  echo "ERROR: One or more Terraform outputs are missing."
+                  exit 1
+                fi
+              done
+
+              # Create deployment artifact
+              jq -n \
+                --arg environment '${{ parameters.environment }}' \
+                --arg vm1 "$VM1_IP" \
+                --arg vm2 "$VM2_IP" \
+                --arg db "$DB_HOST" \
+                --arg backend "$BACKEND_URL" \
+                '{
+                  environment: $environment,
+                  vm1_public_ip: $vm1,
+                  vm2_public_ip: $vm2,
+                  psql_endpoint: $db,
+                  backend_webapp_url: $backend
+                }' > "$OUTPUT_DIR/deployment-details.json"
+
+              rm -f /tmp/terraform-outputs.json
+
+              echo "Terraform outputs extracted successfully."
+              echo "Deployment environment: ${{ parameters.environment }}"
+              echo "VM1 IP: $VM1_IP"
+              echo "VM2 IP: $VM2_IP"
+              echo "Database endpoint: $DB_HOST"
+              echo "Backend URL: $BACKEND_URL"
+
             
         - task: PublishPipelineArtifact@1
           displayName: Publish Terraform Deployment Outputs
