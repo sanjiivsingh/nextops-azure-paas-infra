@@ -1,210 +1,424 @@
+
 trigger: none
 
-pool: Default
+pr: none
+
+pool:
+  name: Default
 
 parameters:
   - name: environment
     displayName: Select Environment
     type: string
     default: dev
-    values: 
+    values:
       - dev
       - prod
 
+  - name: runMode
+    displayName: Select Pipeline Execution Mode
+    type: string
+    default: scan-plan
+    values:
+      - scan
+      - scan-plan
+      - scan-plan-apply
 
 variables:
   - name: serviceConnection
-    value: 'NovemberSP'
+    value: NovemberSP
 
   - name: stateResourceGroup
-    value: 'rgforstate'
+    value: rgforstate
 
   - name: stateStorageAccount
-    value: 'astorageforstate'
+    value: astorageforstate
 
   - name: stateContainer
-    value: 'acontainerforstate'
+    value: acontainerforstate
 
   - name: terraformWorkingDirectory
     value: '$(System.DefaultWorkingDirectory)/environments/${{ parameters.environment }}'
 
   - name: terraformStateKey
-    value: 'infra-nextops-${{ parameters.environment }}.tfstate'
+    value: '${{ parameters.environment }}.nextops.terraform.tfstate'
 
-  - name: tfvarsFile
-    value: 'environments/${{ parameters.environment }}/terraform.tfvars'
 
+# ============================================================
+# STAGE 1: SECURITY AND QUALITY SCAN
+# ============================================================
 
 stages:
-  - stage: terraformPlan
-    displayName: Terraform Plan
-    jobs:
-      - job: terraformPlan
-        displayName: Terraform Plan Job
-        steps:
 
-        - task: TerraformTask@5
-          displayName: Terraform Init
-          inputs:
-            workingDirectory: '$(terraformWorkingDirectory)'
-            provider: 'azurerm'
-            command: 'init'
-            backendAzureRmUseEntraIdForAuthentication: false
-            backendServiceArm: '$(serviceConnection)'
-            backendAzureRmResourceGroupName: '$(stateResourceGroup)'
-            backendAzureRmStorageAccountName: '$(stateStorageAccount)'
-            backendAzureRmContainerName: '$(stateContainer)'
-            backendAzureRmKey: '${{ parameters.environment }}.nextops.terraform.tfstate'
-        
-        - task: TerraformTask@5
-          displayName: Terraform Plan
-          inputs:
-            workingDirectory: '$(terraformWorkingDirectory)'
-            provider: 'azurerm'
-            command: 'plan'
-            commandOptions: '-out=tfplan'
-            environmentServiceNameAzureRM: '$(serviceConnection)'
-
-
-  - stage: manualValidation
-    displayName: Manual Approval Required for Infra Deployment
-    dependsOn: terraformPlan
+  - stage: Scan
+    displayName: Terraform Security and Quality Scan
 
     jobs:
-      - job: manualValidation
-        displayName: Awaiting Manual Approval
-        pool: server
+      - job: TerraformScan
+        displayName: TFLint and tfsec Scanning
 
         steps:
-          - task: ManualValidation@1
-            displayName: Approve Terraform Infrastructure Deployment
 
+          - checkout: self
+
+          - bash: |
+              set -e
+
+              echo "Installing TFLint..."
+
+              curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+
+              echo "Installing tfsec..."
+
+              curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+
+              echo "Tool versions:"
+              tflint --version
+              tfsec --version
+
+            displayName: Install Scanning Tools
+
+          # Terraform initialization without backend access
+
+          - task: TerraformTask@5
+            displayName: Terraform Init
             inputs:
-              notifyUsers: 'sanjeevsinghred@gmail.com'
-              allowApproversToApproveTheirOwnRuns: true
-              instructions: |
-                Terraform Plan has completed successfully.
+              workingDirectory: '$(terraformWorkingDirectory)'
+              provider: azurerm
+              command: init
+              commandOptions: '-backend=false'
 
-                Please review the Terraform Plan output.
+          # Create report directory
 
-                If the plan is successful and all changes are expected,
-                approve this validation to proceed with Terraform Apply.
+          - bash: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/scan-reports"
+            displayName: Create Scan Report Directory
 
-                Reject if any unexpected changes are identified.
+          # Terraform formatting
 
-              onTimeout: 'reject'
+          - bash: |
+              terraform fmt -check -recursive \
+                > "$(Build.ArtifactStagingDirectory)/scan-reports/terraform-fmt.txt" 2>&1
 
-
-  - stage: terraformApply
-    displayName: Terraform Apply
-    dependsOn: manualValidation
-    jobs:
-      - job: terraformApply
-        displayName: Terraform Apply Job
-        steps:
-
-        - task: TerraformTask@5
-          displayName: Terraform Init
-          inputs:
+              echo "Terraform format scan completed."
             workingDirectory: '$(terraformWorkingDirectory)'
-            provider: 'azurerm'
-            command: 'init'
-            backendAzureRmUseEntraIdForAuthentication: false
-            backendServiceArm: '$(serviceConnection)'
-            backendAzureRmResourceGroupName: '$(stateResourceGroup)'
-            backendAzureRmStorageAccountName: '$(stateStorageAccount)'
-            backendAzureRmContainerName: '$(stateContainer)'
-            backendAzureRmKey: '${{ parameters.environment }}.nextops.terraform.tfstate'
-        
-        - task: TerraformTask@5
-          displayName: Terraform apply
-          inputs:
+            displayName: Terraform Format Check
+            continueOnError: true
+
+          # TFLint
+
+          - bash: |
+              set +e
+
+              REPORT="$(Build.ArtifactStagingDirectory)/scan-reports/tflint.json"
+
+              echo "Initializing TFLint plugins..."
+
+              tflint --init
+
+              echo "Running TFLint..."
+
+              tflint --format json > "$REPORT" 2>&1
+
+              SCAN_EXIT=$?
+
+              echo "TFLint exit code: $SCAN_EXIT"
+              echo "TFLint report: $REPORT"
+
+              exit 0
+
             workingDirectory: '$(terraformWorkingDirectory)'
-            provider: 'azurerm'
-            command: 'apply'
-            commandOptions: '-auto-approve'
-            environmentServiceNameAzureRM: '$(serviceConnection)'
+            displayName: TFLint Static Analysis
 
+          # tfsec
 
-        - task: Bash@3
-          displayName: Export Terraform Deployment Outputs
-          inputs:
-            targetType: inline
+          - bash: |
+              set +e
+
+              REPORT="$(Build.ArtifactStagingDirectory)/scan-reports/tfsec.json"
+
+              echo "Running tfsec..."
+
+              tfsec . --format json > "$REPORT" 2>&1
+
+              SCAN_EXIT=$?
+
+              echo "tfsec exit code: $SCAN_EXIT"
+              echo "tfsec report: $REPORT"
+
+              exit 0
+
             workingDirectory: '$(terraformWorkingDirectory)'
-            script: |
-              set -Eeuo pipefail
+            displayName: tfsec Security Scan
 
-              OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+          # Terraform validation
 
-              mkdir -p "$OUTPUT_DIR"
+          - task: TerraformTask@5
+            displayName: Terraform Validate
+            inputs:
+              workingDirectory: '$(terraformWorkingDirectory)'
+              provider: azurerm
+              command: validate
 
-              command -v jq >/dev/null || {
-                echo "ERROR: jq is not installed."
-                exit 1
-              }
+          # Publish scan reports
 
-              echo "Extracting Terraform outputs..."
-
-              terraform output -json > /tmp/terraform-outputs.json
-
-              # Extract VM1 public IP
-              VM1_IP=$(jq -er \
-                '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
-                /tmp/terraform-outputs.json)
-
-              # Extract VM2 public IP
-              VM2_IP=$(jq -er \
-                '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
-                /tmp/terraform-outputs.json)
-
-              # Extract PostgreSQL FQDN
-              DB_HOST=$(jq -er \
-                '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
-                /tmp/terraform-outputs.json)
-
-              # Extract Backend Web App URL
-              BACKEND_URL=$(jq -er \
-                '.webapp.value.backend_webapp_url.webapp_local_hostname' \
-                /tmp/terraform-outputs.json)
-
-              # Validate extracted values
-              for VALUE in "$VM1_IP" "$VM2_IP" "$DB_HOST" "$BACKEND_URL"; do
-                if [[ -z "$VALUE" || "$VALUE" == "null" ]]; then
-                  echo "ERROR: One or more Terraform outputs are missing."
-                  exit 1
-                fi
-              done
-
-              # Create deployment artifact
-              jq -n \
-                --arg environment '${{ parameters.environment }}' \
-                --arg vm1 "$VM1_IP" \
-                --arg vm2 "$VM2_IP" \
-                --arg db "$DB_HOST" \
-                --arg backend "$BACKEND_URL" \
-                '{
-                  environment: $environment,
-                  vm1_public_ip: $vm1,
-                  vm2_public_ip: $vm2,
-                  psql_endpoint: $db,
-                  backend_webapp_url: $backend
-                }' > "$OUTPUT_DIR/deployment-details.json"
-
-              rm -f /tmp/terraform-outputs.json
-
-              echo "Terraform outputs extracted successfully."
-              echo "Deployment environment: ${{ parameters.environment }}"
-              echo "VM1 IP: $VM1_IP"
-              echo "VM2 IP: $VM2_IP"
-              echo "Database endpoint: $DB_HOST"
-              echo "Backend URL: $BACKEND_URL"
-
-            
-        - task: PublishPipelineArtifact@1
-          displayName: Publish Terraform Deployment Outputs
-          inputs:
-            targetPath: '$(Build.ArtifactStagingDirectory)/terraform-outputs'
-            artifact: 'terraform-outputs'
-            publishLocation: 'pipeline'
+          - task: PublishPipelineArtifact@1
+            displayName: Publish Security Scan Reports
+            condition: always()
+            inputs:
+              targetPath: '$(Build.ArtifactStagingDirectory)/scan-reports'
+              artifact: 'terraform-scan-reports'
+              publishLocation: pipeline
 
 
+# ============================================================
+# STAGE 2: TERRAFORM PLAN + INFRACOST
+# Runs only for scan-plan and scan-plan-apply
+# ============================================================
+
+  - ${{ if ne(parameters.runMode, 'scan') }}:
+
+    - stage: Plan
+      displayName: Terraform Plan and Cost Estimation
+      dependsOn: Scan
+
+      jobs:
+        - job: TerraformPlan
+          displayName: Generate Terraform Plan
+
+          steps:
+
+            - checkout: self
+
+            - task: TerraformTask@5
+              displayName: Terraform Init
+              inputs:
+                workingDirectory: '$(terraformWorkingDirectory)'
+                provider: azurerm
+                command: init
+                backendAzureRmUseEntraIdForAuthentication: false
+                backendServiceArm: '$(serviceConnection)'
+                backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+                backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+                backendAzureRmContainerName: '$(stateContainer)'
+                backendAzureRmKey: '$(terraformStateKey)'
+
+            # Generate saved Terraform plan
+
+            - task: TerraformTask@5
+              displayName: Terraform Plan
+              inputs:
+                workingDirectory: '$(terraformWorkingDirectory)'
+                provider: azurerm
+                command: plan
+                commandOptions: '-input=false -out=$(Build.ArtifactStagingDirectory)/tfplan'
+                environmentServiceNameAzureRM: '$(serviceConnection)'
+
+            # Generate readable plan
+
+            - bash: |
+                terraform show -no-color \
+                  "$(Build.ArtifactStagingDirectory)/tfplan" \
+                  > "$(Build.ArtifactStagingDirectory)/tfplan.txt"
+
+                terraform show -json \
+                  "$(Build.ArtifactStagingDirectory)/tfplan" \
+                  > "$(Build.ArtifactStagingDirectory)/plan.json"
+
+              workingDirectory: '$(terraformWorkingDirectory)'
+              displayName: Generate Terraform Plan Reports
+
+            # Install Infracost
+
+            - bash: |
+                set -e
+
+                curl -fsSL \
+                  https://raw.githubusercontent.com/infracost/cli/master/scripts/install.sh \
+                  | sh
+
+                infracost --version
+
+              displayName: Install Infracost CLI
+
+            # Estimate infrastructure cost
+
+            - bash: |
+                set -e
+
+                REPORT="$(Build.ArtifactStagingDirectory)"
+
+                echo "Running Infracost against Terraform Plan JSON..."
+
+                infracost breakdown \
+                  --path "$REPORT/plan.json" \
+                  --format json \
+                  --out-file "$REPORT/infracost.json"
+
+                infracost output \
+                  --path "$REPORT/infracost.json" \
+                  --format table \
+                  > "$REPORT/infracost.txt"
+
+                echo "Infracost report generated."
+
+                cat "$REPORT/infracost.txt"
+
+              displayName: Infracost Cost Estimation
+              env:
+                INFRACOST_API_KEY: $(infracostApiKey)
+
+            # Publish plan and cost reports
+
+            - task: PublishPipelineArtifact@1
+              displayName: Publish Terraform Plan and Cost Reports
+              inputs:
+                targetPath: '$(Build.ArtifactStagingDirectory)'
+                artifact: 'terraform-plan'
+                publishLocation: pipeline
+
+
+# ============================================================
+# STAGE 3: APPLY
+# Runs only for scan-plan-apply
+# ============================================================
+
+  - ${{ if eq(parameters.runMode, 'scan-plan-apply') }}:
+
+    - stage: Apply
+      displayName: Manual Approval and Terraform Apply
+      dependsOn: Plan
+
+      jobs:
+
+        # Manual approval
+
+        - job: ManualApproval
+          displayName: Awaiting Infrastructure Approval
+          pool: server
+
+          timeoutInMinutes: 1440
+
+          steps:
+            - task: ManualValidation@1
+              displayName: Approve Terraform Deployment
+              timeoutInMinutes: 1440
+              inputs:
+                notifyUsers: 'sanjeevsinghred@gmail.com'
+                allowApproversToApproveTheirOwnRuns: true
+                instructions: |
+                  Review the terraform-plan artifact.
+
+                  Files:
+                  - tfplan.txt
+                  - infracost.txt
+
+                  Verify:
+                  1. Resources to create.
+                  2. Resources to modify.
+                  3. Resources to destroy.
+                  4. Estimated monthly infrastructure cost.
+
+                  Approve only if the changes are expected.
+
+                onTimeout: reject
+
+        # Apply approved plan
+
+        - job: TerraformApply
+          displayName: Apply Approved Terraform Plan
+          dependsOn: ManualApproval
+
+          steps:
+
+            - checkout: self
+
+            - task: DownloadPipelineArtifact@2
+              displayName: Download Approved Plan
+              inputs:
+                buildType: current
+                artifactName: terraform-plan
+                targetPath: '$(Pipeline.Workspace)/terraform-plan'
+
+            - task: TerraformTask@5
+              displayName: Terraform Init
+              inputs:
+                workingDirectory: '$(terraformWorkingDirectory)'
+                provider: azurerm
+                command: init
+                backendAzureRmUseEntraIdForAuthentication: false
+                backendServiceArm: '$(serviceConnection)'
+                backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+                backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+                backendAzureRmContainerName: '$(stateContainer)'
+                backendAzureRmKey: '$(terraformStateKey)'
+
+            # Apply the exact approved plan
+
+            - task: TerraformTask@5
+              displayName: Terraform Apply Approved Plan
+              inputs:
+                workingDirectory: '$(terraformWorkingDirectory)'
+                provider: azurerm
+                command: apply
+                commandOptions: '$(Pipeline.Workspace)/terraform-plan/tfplan'
+                environmentServiceNameAzureRM: '$(serviceConnection)'
+
+            # Export Terraform outputs
+
+            - bash: |
+                set -Eeuo pipefail
+
+                OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+
+                mkdir -p "$OUTPUT_DIR"
+
+                terraform output -json > /tmp/terraform-outputs.json
+
+                VM1_IP=$(jq -er \
+                  '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
+                  /tmp/terraform-outputs.json)
+
+                VM2_IP=$(jq -er \
+                  '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
+                  /tmp/terraform-outputs.json)
+
+                DB_HOST=$(jq -er \
+                  '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
+                  /tmp/terraform-outputs.json)
+
+                BACKEND_URL=$(jq -er \
+                  '.webapp.value.backend_webapp_url.webapp_local_hostname' \
+                  /tmp/terraform-outputs.json)
+
+                jq -n \
+                  --arg environment '${{ parameters.environment }}' \
+                  --arg vm1 "$VM1_IP" \
+                  --arg vm2 "$VM2_IP" \
+                  --arg db "$DB_HOST" \
+                  --arg backend "$BACKEND_URL" \
+                  '{
+                    environment: $environment,
+                    vm1_public_ip: $vm1,
+                    vm2_public_ip: $vm2,
+                    psql_endpoint: $db,
+                    backend_webapp_url: $backend
+                  }' > "$OUTPUT_DIR/deployment-details.json"
+
+                rm -f /tmp/terraform-outputs.json
+
+                echo "Terraform outputs exported successfully."
+
+                cat "$OUTPUT_DIR/deployment-details.json"
+
+              workingDirectory: '$(terraformWorkingDirectory)'
+              displayName: Export Terraform Deployment Outputs
+
+            # Publish deployment details
+
+            - task: PublishPipelineArtifact@1
+              displayName: Publish Deployment Outputs
+              inputs:
+                targetPath: '$(Build.ArtifactStagingDirectory)/terraform-outputs'
+                artifact: 'terraform-outputs'
+                publishLocation: pipeline
