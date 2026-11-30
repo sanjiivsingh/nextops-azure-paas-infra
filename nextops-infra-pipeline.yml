@@ -79,7 +79,12 @@ stages:
               workingDirectory: '$(terraformWorkingDirectory)'
               provider: azurerm
               command: init
-              commandOptions: '-backend=false'
+              backendAzureRmUseEntraIdForAuthentication: false
+              backendServiceArm: '$(serviceConnection)'
+              backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+              backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+              backendAzureRmContainerName: '$(stateContainer)'
+              backendAzureRmKey: '$(terraformStateKey)'
 
           - bash: |
               mkdir -p "$(Build.ArtifactStagingDirectory)/scan-reports"
