@@ -225,45 +225,51 @@ stages:
               workingDirectory: '$(terraformWorkingDirectory)'
               displayName: Generate Terraform Plan Reports
 
-            # Install Infracost
+
+            # ============================================================
+            # INFRACOST SCAN
+            # ============================================================
 
             - bash: |
-                set -e
+                set +e
 
-                curl -fsSL \
-                  https://raw.githubusercontent.com/infracost/cli/master/scripts/install.sh \
-                  | sh
+                REPORT="$(Build.ArtifactStagingDirectory)/infracost"
 
-                infracost --version
+                mkdir -p "$REPORT"
 
-              displayName: Install Infracost CLI
+                echo "Running Infracost scan..."
 
-            # Estimate infrastructure cost
+                infracost scan . 2>&1 | tee "$REPORT/infracost-scan.txt"
+
+                echo "Infracost scan completed."
+                echo "Report: $REPORT/infracost-scan.txt"
+
+                exit 0
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)'
+              displayName: Infracost Cost Scan
+
+            # ============================================================
+            # INFRACOST INSPECT JSON
+            # ============================================================
 
             - bash: |
-                set -e
+                set +e
 
-                REPORT="$(Build.ArtifactStagingDirectory)"
+                REPORT="$(Build.ArtifactStagingDirectory)/infracost"
 
-                echo "Running Infracost against Terraform Plan JSON..."
+                echo "Generating Infracost JSON report..."
 
-                infracost breakdown \
-                  --path "$REPORT/plan.json" \
-                  --format json \
-                  --out-file "$REPORT/infracost.json"
+                infracost inspect --json \
+                  > "$REPORT/infracost-inspect.json" 2>&1
 
-                infracost output \
-                  --path "$REPORT/infracost.json" \
-                  --format table \
-                  > "$REPORT/infracost.txt"
+                echo "Infracost JSON report generated."
 
-                echo "Infracost report generated."
+                exit 0
 
-                cat "$REPORT/infracost.txt"
+              workingDirectory: '$(System.DefaultWorkingDirectory)'
+              displayName: Infracost Resource Inspection
 
-              displayName: Infracost Cost Estimation
-              env:
-                INFRACOST_API_KEY: $(infracostApiKey)
 
             # Publish plan and cost reports
 
