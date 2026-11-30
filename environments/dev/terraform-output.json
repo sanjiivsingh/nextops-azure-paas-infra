@@ -1,0 +1,87 @@
+{
+  "postgreSQL_fqdn": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "psql-server": [
+          "object",
+          {
+            "psql_endpoint": "string"
+          }
+        ]
+      }
+    ],
+    "value": {
+      "psql-server": {
+        "psql_endpoint": "nextops-dev-psql-db.postgres.database.azure.com"
+      }
+    }
+  },
+  "resource_group_output": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "rg1": [
+          "object",
+          {
+            "resource_group_name": "string"
+          }
+        ]
+      }
+    ],
+    "value": {
+      "rg1": {
+        "resource_group_name": "rg-nextops-dev-01"
+      }
+    }
+  },
+  "vm_public_ip": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "linux_vm_01": [
+          "object",
+          {
+            "vm_public_ip_address": "string"
+          }
+        ],
+        "linux_vm_02": [
+          "object",
+          {
+            "vm_public_ip_address": "string"
+          }
+        ]
+      }
+    ],
+    "value": {
+      "linux_vm_01": {
+        "vm_public_ip_address": "20.198.3.100"
+      },
+      "linux_vm_02": {
+        "vm_public_ip_address": "20.198.3.210"
+      }
+    }
+  },
+  "webapp": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "backend_webapp_url": [
+          "object",
+          {
+            "webapp_local_hostname": "string"
+          }
+        ]
+      }
+    ],
+    "value": {
+      "backend_webapp_url": {
+        "webapp_local_hostname": "https://nextops-be.azurewebsites.net"
+      }
+    }
+  }
+}

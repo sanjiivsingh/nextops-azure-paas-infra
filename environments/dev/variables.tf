@@ -1,29 +1,57 @@
+
+# ==============================================================================
+# 01. PROJECT CONFIGURATION
+# ==============================================================================
+
 variable "project" {
   type        = string
-  description = "Name of the Project"
+  description = "Name of the project"
 }
 
 variable "environment" {
   type        = string
-  description = "Configuration for the Environment"
+  description = "Deployment environment (dev, test, staging, prod)"
 }
 
 variable "location" {
-  type = string
+  type        = string
+  description = "Azure region where resources will be deployed"
 }
 
 variable "tags" {
   type        = map(any)
-  description = "Tags for the resources"
+  description = "Common tags to be applied to Azure resources"
 }
 
+variable "database_name" {
+  description = "Name of the application database"
+}
+
+
+# ==============================================================================
+# 02. CORE INFRASTRUCTURE - RESOURCE GROUPS
+# ==============================================================================
+
 variable "resource_groups" {
+  description = "Configuration for Azure Resource Groups"
+
   type = map(object({
     name_suffix = string
   }))
 }
 
+
+# ==============================================================================
+# 03. NETWORKING CONFIGURATION - HUB & SPOKE
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 03.1 Virtual Network Configuration
+# ------------------------------------------------------------------------------
+
 variable "virtual_network_config" {
+  description = "Configuration for Hub and Spoke Virtual Networks"
+
   type = map(object({
     name_suffix     = string
     rg_key          = string
@@ -33,7 +61,14 @@ variable "virtual_network_config" {
   }))
 }
 
+
+# ------------------------------------------------------------------------------
+# 03.2 Subnet Configuration
+# ------------------------------------------------------------------------------
+
 variable "subnet_config" {
+  description = "Configuration for Virtual Network Subnets"
+
   type = map(object({
     name_suffix                       = string
     rg_key                            = string
@@ -46,8 +81,15 @@ variable "subnet_config" {
     delegation_service                = optional(string, null)
   }))
 }
+
+
+# ==============================================================================
+# 04. COMPUTE CONFIGURATION - VIRTUAL MACHINES
+# ==============================================================================
+
 variable "virtual_machines_config" {
-  description = "Configuration for the Windows virtual machine"
+  description = "Configuration for Windows and Linux Virtual Machines"
+
   type = map(object({
     vm_os                 = string
     vm_name_suffix        = string
@@ -59,6 +101,8 @@ variable "virtual_machines_config" {
     max_bid_price         = optional(number)
     public_ip_enabled     = optional(bool, false)
     authentication_method = optional(string, "password")
+
+    # Network Security Group Rules
     nsg_rules = map(object({
       name                   = string
       priority               = number
@@ -68,14 +112,20 @@ variable "virtual_machines_config" {
       destination_port_range = optional(string)
     }))
   }))
-
 }
 
+
+# ==============================================================================
+# 05. SECURITY CONFIGURATION - AZURE KEY VAULT
+# ==============================================================================
+
 variable "key_vault_details" {
-  description = "Details for the Key Vault"
+  description = "Configuration for Azure Key Vault and secret references"
+
   type = object({
     key_vault_name      = string
     resource_group_name = string
+
     secrets = object({
       vm_username = string
       vm_password = string
@@ -83,7 +133,14 @@ variable "key_vault_details" {
   })
 }
 
+
+# ==============================================================================
+# 06. DATABASE NETWORKING - PRIVATE DNS ZONES
+# ==============================================================================
+
 variable "private_dns_zone" {
+  description = "Configuration for Azure Private DNS Zones and VNet Links"
+
   type = map(object({
     name_suffix       = string
     rg_key            = string
@@ -93,7 +150,13 @@ variable "private_dns_zone" {
 }
 
 
+# ==============================================================================
+# 07. DATABASE CONFIGURATION - POSTGRESQL FLEXIBLE SERVER
+# ==============================================================================
+
 variable "postgresql_flexible_server" {
+  description = "Configuration for Azure Database for PostgreSQL Flexible Server"
+
   type = map(object({
     name_suffix                   = string
     rg_key                        = string
@@ -105,21 +168,97 @@ variable "postgresql_flexible_server" {
   }))
 }
 
+
+# ==============================================================================
+# 08. APPLICATION CONFIGURATION - AZURE WEB APPS
+# ==============================================================================
+
 variable "webapp_config" {
+  description = "Configuration for Azure App Service Web Applications"
+
   type = map(object({
-    asp_name        = string
-    os_type         = string
-    sku_name        = string
-    name            = string
-    rg_key          = string
-    app_type        = string
-    runtime_version = string
-    public_network_access      = optional(bool, true)
-    delegated_subnet_key = optional(string, null)
-    startup_command = optional(string, "")
+    asp_name              = string
+    os_type               = string
+    sku_name              = string
+    name                  = string
+    rg_key                = string
+    app_type              = string
+    runtime_version       = string
+    public_network_access = optional(bool, true)
+    delegated_subnet_key  = optional(string, null)
+    startup_command       = optional(string, "")
   }))
 }
 
-variable "database_name" {
 
+# ==============================================================================
+# 09. INFRASTRUCTURE DEPLOYMENT CONTROL PANEL
+# ==============================================================================
+# Enable or disable individual infrastructure modules.
+# true  = Create infrastructure
+# false = Skip infrastructure creation
+
+# ------------------------------------------------------------------------------
+# 09.1 Core Infrastructure
+# ------------------------------------------------------------------------------
+
+variable "create_resource_groups" {
+  description = "Enable or disable Resource Group creation"
+  type        = bool
+  default     = true
+}
+
+
+# ------------------------------------------------------------------------------
+# 09.2 Networking Infrastructure
+# ------------------------------------------------------------------------------
+
+variable "create_hub_spoke_network" {
+  description = "Enable or disable Hub and Spoke Network creation"
+  type        = bool
+  default     = true
+}
+
+
+# ------------------------------------------------------------------------------
+# 09.3 Compute Infrastructure
+# ------------------------------------------------------------------------------
+
+variable "create_virtual_machines" {
+  description = "Enable or disable Virtual Machine creation"
+  type        = bool
+  default     = true
+}
+
+
+# ------------------------------------------------------------------------------
+# 09.4 Database Networking
+# ------------------------------------------------------------------------------
+
+variable "create_private_dns_zones" {
+  description = "Enable or disable Private DNS Zone creation"
+  type        = bool
+  default     = true
+}
+
+
+# ------------------------------------------------------------------------------
+# 09.5 Database Infrastructure
+# ------------------------------------------------------------------------------
+
+variable "create_postgresql" {
+  description = "Enable or disable PostgreSQL Flexible Server creation"
+  type        = bool
+  default     = true
+}
+
+
+# ------------------------------------------------------------------------------
+# 09.6 Application Infrastructure
+# ------------------------------------------------------------------------------
+
+variable "create_webapps" {
+  description = "Enable or disable Azure Web App creation"
+  type        = bool
+  default     = true
 }

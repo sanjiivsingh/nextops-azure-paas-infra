@@ -31,12 +31,10 @@ resource "azurerm_linux_web_app" "webapp" {
 
     dynamic "application_stack" {
       for_each = [var.webapp_config]
-
       content {
         node_version   = application_stack.value.app_type == "node" ? application_stack.value.runtime_version : null
         python_version = application_stack.value.app_type == "python" ? application_stack.value.runtime_version : null
       }
-
     }
 
     #  startup command
