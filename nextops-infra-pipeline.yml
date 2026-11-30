@@ -64,21 +64,14 @@ stages:
           - bash: |
               set -e
 
-              echo "Installing TFLint..."
+              echo "Checking installed tools..."
 
-              curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
-
-              echo "Installing tfsec..."
-
-              curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
-
-              echo "Tool versions:"
+              terraform --version
               tflint --version
               tfsec --version
+              jq --version
 
-            displayName: Install Scanning Tools
-
-          # Terraform initialization without backend access
+            displayName: Verify Installed Tools
 
           - task: TerraformTask@5
             displayName: Terraform Init
@@ -88,22 +81,28 @@ stages:
               command: init
               commandOptions: '-backend=false'
 
-          # Create report directory
-
           - bash: |
               mkdir -p "$(Build.ArtifactStagingDirectory)/scan-reports"
             displayName: Create Scan Report Directory
 
-          # Terraform formatting
+          # Terraform Format
 
           - bash: |
-              terraform fmt -check -recursive \
-                > "$(Build.ArtifactStagingDirectory)/scan-reports/terraform-fmt.txt" 2>&1
+              set +e
 
-              echo "Terraform format scan completed."
+              REPORT="$(Build.ArtifactStagingDirectory)/scan-reports/terraform-fmt.txt"
+
+              terraform fmt -check -recursive > "$REPORT" 2>&1
+
+              RESULT=$?
+
+              echo "Format exit code: $RESULT"
+              cat "$REPORT"
+
+              exit 0
+
             workingDirectory: '$(terraformWorkingDirectory)'
             displayName: Terraform Format Check
-            continueOnError: true
 
           # TFLint
 
@@ -112,18 +111,14 @@ stages:
 
               REPORT="$(Build.ArtifactStagingDirectory)/scan-reports/tflint.json"
 
-              echo "Initializing TFLint plugins..."
-
               tflint --init
-
-              echo "Running TFLint..."
 
               tflint --format json > "$REPORT" 2>&1
 
-              SCAN_EXIT=$?
+              RESULT=$?
 
-              echo "TFLint exit code: $SCAN_EXIT"
-              echo "TFLint report: $REPORT"
+              echo "TFLint exit code: $RESULT"
+              echo "Report saved: $REPORT"
 
               exit 0
 
@@ -137,21 +132,19 @@ stages:
 
               REPORT="$(Build.ArtifactStagingDirectory)/scan-reports/tfsec.json"
 
-              echo "Running tfsec..."
-
               tfsec . --format json > "$REPORT" 2>&1
 
-              SCAN_EXIT=$?
+              RESULT=$?
 
-              echo "tfsec exit code: $SCAN_EXIT"
-              echo "tfsec report: $REPORT"
+              echo "tfsec exit code: $RESULT"
+              echo "Report saved: $REPORT"
 
               exit 0
 
             workingDirectory: '$(terraformWorkingDirectory)'
             displayName: tfsec Security Scan
 
-          # Terraform validation
+          # Terraform Validate
 
           - task: TerraformTask@5
             displayName: Terraform Validate
@@ -160,7 +153,7 @@ stages:
               provider: azurerm
               command: validate
 
-          # Publish scan reports
+          # Publish Reports
 
           - task: PublishPipelineArtifact@1
             displayName: Publish Security Scan Reports
@@ -169,7 +162,6 @@ stages:
               targetPath: '$(Build.ArtifactStagingDirectory)/scan-reports'
               artifact: 'terraform-scan-reports'
               publishLocation: pipeline
-
 
 # ============================================================
 # STAGE 2: TERRAFORM PLAN + INFRACOST
