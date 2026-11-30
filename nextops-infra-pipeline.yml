@@ -367,55 +367,38 @@ stages:
                 commandOptions: '$(Pipeline.Workspace)/terraform-plan/tfplan'
                 environmentServiceNameAzureRM: '$(serviceConnection)'
 
-            # Export Terraform outputs
-
-            - bash: |
-                set -Eeuo pipefail
-
-                OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
-
-                mkdir -p "$OUTPUT_DIR"
-
-                terraform output -json > /tmp/terraform-outputs.json
-
-                VM1_IP=$(jq -er \
-                  '.vm_public_ip.value.linux_vm_01.vm_public_ip_address' \
-                  /tmp/terraform-outputs.json)
-
-                VM2_IP=$(jq -er \
-                  '.vm_public_ip.value.linux_vm_02.vm_public_ip_address' \
-                  /tmp/terraform-outputs.json)
-
-                DB_HOST=$(jq -er \
-                  '.postgreSQL_fqdn.value["psql-server"].psql_endpoint' \
-                  /tmp/terraform-outputs.json)
-
-                BACKEND_URL=$(jq -er \
-                  '.webapp.value.backend_webapp_url.webapp_local_hostname' \
-                  /tmp/terraform-outputs.json)
-
-                jq -n \
-                  --arg environment '${{ parameters.environment }}' \
-                  --arg vm1 "$VM1_IP" \
-                  --arg vm2 "$VM2_IP" \
-                  --arg db "$DB_HOST" \
-                  --arg backend "$BACKEND_URL" \
-                  '{
-                    environment: $environment,
-                    vm1_public_ip: $vm1,
-                    vm2_public_ip: $vm2,
-                    psql_endpoint: $db,
-                    backend_webapp_url: $backend
-                  }' > "$OUTPUT_DIR/deployment-details.json"
-
-                rm -f /tmp/terraform-outputs.json
-
-                echo "Terraform outputs exported successfully."
-
-                cat "$OUTPUT_DIR/deployment-details.json"
-
-              workingDirectory: '$(terraformWorkingDirectory)'
+            - task: Bash@3
               displayName: Export Terraform Deployment Outputs
+              inputs:
+                targetType: inline
+                workingDirectory: '$(terraformWorkingDirectory)'
+                script: |
+                  set -Eeuo pipefail
+
+                  OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+
+                  mkdir -p "$OUTPUT_DIR"
+
+                  echo "Checking jq..."
+                  command -v jq
+
+                  echo "Extracting Terraform outputs..."
+
+                  terraform output -json > "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Available Terraform output names:"
+                  jq -r 'keys[]' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "VM public IP structure:"
+                  jq '.vm_public_ip.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "PostgreSQL output structure:"
+                  jq '.postgreSQL_fqdn.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Webapp output structure:"
+                  jq '.webapp.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Output inspection completed."
 
             # Publish deployment details
 
