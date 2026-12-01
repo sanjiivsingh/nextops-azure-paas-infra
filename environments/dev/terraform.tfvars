@@ -23,11 +23,11 @@ create_hub_spoke_network = true
 
 # Compute Infrastructure
 create_virtual_machines = true
-create_webapps          = false
+create_webapps          = true
 
 # Database Infrastructure
-create_private_dns_zones = false
-create_postgresql        = false
+create_private_dns_zones = true
+create_postgresql        = true
 
 
 # ==============================================================================

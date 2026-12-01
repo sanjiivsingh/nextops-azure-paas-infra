@@ -79,7 +79,16 @@ stages:
               workingDirectory: '$(terraformWorkingDirectory)'
               provider: azurerm
               command: init
+<<<<<<< HEAD
               commandOptions: '-backend=false'
+=======
+              backendAzureRmUseEntraIdForAuthentication: false
+              backendServiceArm: '$(serviceConnection)'
+              backendAzureRmResourceGroupName: '$(stateResourceGroup)'
+              backendAzureRmStorageAccountName: '$(stateStorageAccount)'
+              backendAzureRmContainerName: '$(stateContainer)'
+              backendAzureRmKey: '$(terraformStateKey)'
+>>>>>>> 48256f37cf8aa44ae2f5af296e783b522a066a4b
 
           - bash: |
               mkdir -p "$(Build.ArtifactStagingDirectory)/scan-reports"
@@ -219,6 +228,7 @@ stages:
 
               workingDirectory: '$(terraformWorkingDirectory)'
               displayName: Generate Terraform Plan Reports
+<<<<<<< HEAD
 
             # Install Infracost
 
@@ -320,9 +330,122 @@ stages:
         - job: TerraformApply
           displayName: Apply Approved Terraform Plan
           dependsOn: ManualApproval
+=======
+
+
+            # ============================================================
+            # INFRACOST SCAN
+            # ============================================================
+
+            - bash: |
+                set +e
+
+                REPORT="$(Build.ArtifactStagingDirectory)/infracost"
+
+                mkdir -p "$REPORT"
+
+                echo "Running Infracost scan..."
+
+                infracost scan . 2>&1 | tee "$REPORT/infracost-scan.txt"
+
+                echo "Infracost scan completed."
+                echo "Report: $REPORT/infracost-scan.txt"
+
+                exit 0
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)'
+              displayName: Infracost Cost Scan
+
+            # ============================================================
+            # INFRACOST INSPECT JSON
+            # ============================================================
+
+            - bash: |
+                set +e
+
+                REPORT="$(Build.ArtifactStagingDirectory)/infracost"
+
+                echo "Generating Infracost JSON report..."
+
+                infracost inspect --json \
+                  > "$REPORT/infracost-inspect.json" 2>&1
+
+                echo "Infracost JSON report generated."
+
+                exit 0
+
+              workingDirectory: '$(System.DefaultWorkingDirectory)'
+              displayName: Infracost Resource Inspection
+>>>>>>> 48256f37cf8aa44ae2f5af296e783b522a066a4b
 
           steps:
 
+<<<<<<< HEAD
+=======
+            # Publish plan and cost reports
+
+            - task: PublishPipelineArtifact@1
+              displayName: Publish Terraform Plan and Cost Reports
+              inputs:
+                targetPath: '$(Build.ArtifactStagingDirectory)'
+                artifact: 'terraform-plan'
+                publishLocation: pipeline
+
+
+# ============================================================
+# STAGE 3: APPLY
+# Runs only for scan-plan-apply
+# ============================================================
+
+  - ${{ if eq(parameters.runMode, 'scan-plan-apply') }}:
+
+    - stage: Apply
+      displayName: Manual Approval and Terraform Apply
+      dependsOn: Plan
+
+      jobs:
+
+        # Manual approval
+
+        - job: ManualApproval
+          displayName: Awaiting Infrastructure Approval
+          pool: server
+
+          timeoutInMinutes: 1440
+
+          steps:
+            - task: ManualValidation@1
+              displayName: Approve Terraform Deployment
+              timeoutInMinutes: 1440
+              inputs:
+                notifyUsers: 'sanjeevsinghred@gmail.com'
+                allowApproversToApproveTheirOwnRuns: true
+                instructions: |
+                  Review the terraform-plan artifact.
+
+                  Files:
+                  - tfplan.txt
+                  - infracost.txt
+
+                  Verify:
+                  1. Resources to create.
+                  2. Resources to modify.
+                  3. Resources to destroy.
+                  4. Estimated monthly infrastructure cost.
+
+                  Approve only if the changes are expected.
+
+                onTimeout: reject
+
+        # Apply approved plan
+
+        - job: TerraformApply
+          displayName: Apply Approved Terraform Plan
+          dependsOn: ManualApproval
+
+          steps:
+
+>>>>>>> 48256f37cf8aa44ae2f5af296e783b522a066a4b
             - checkout: self
 
             - task: DownloadPipelineArtifact@2
@@ -356,6 +479,7 @@ stages:
                 commandOptions: '$(Pipeline.Workspace)/terraform-plan/tfplan'
                 environmentServiceNameAzureRM: '$(serviceConnection)'
 
+<<<<<<< HEAD
             # Export Terraform outputs
 
             - bash: |
@@ -405,6 +529,40 @@ stages:
 
               workingDirectory: '$(terraformWorkingDirectory)'
               displayName: Export Terraform Deployment Outputs
+=======
+            - task: Bash@3
+              displayName: Export Terraform Deployment Outputs
+              inputs:
+                targetType: inline
+                workingDirectory: '$(terraformWorkingDirectory)'
+                script: |
+                  set -Eeuo pipefail
+
+                  OUTPUT_DIR="$(Build.ArtifactStagingDirectory)/terraform-outputs"
+
+                  mkdir -p "$OUTPUT_DIR"
+
+                  echo "Checking jq..."
+                  command -v jq
+
+                  echo "Extracting Terraform outputs..."
+
+                  terraform output -json > "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Available Terraform output names:"
+                  jq -r 'keys[]' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "VM public IP structure:"
+                  jq '.vm_public_ip.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "PostgreSQL output structure:"
+                  jq '.postgreSQL_fqdn.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Webapp output structure:"
+                  jq '.webapp.value' "$OUTPUT_DIR/terraform-outputs.json"
+
+                  echo "Output inspection completed."
+>>>>>>> 48256f37cf8aa44ae2f5af296e783b522a066a4b
 
             # Publish deployment details
 
